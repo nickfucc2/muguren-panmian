@@ -17,7 +17,7 @@ chmod +x dev.sh
 - 接口：http://127.0.0.1:8741
 - 健康检查：http://127.0.0.1:8741/api/health
 
-按 Ctrl+C 会停掉页面，并一并结束接口进程。
+按 Ctrl+C 会停掉页面，并一并结束接口进程。`./dev.sh` 只用于本机开发，仍然是接口和 Vite 两个进程。
 
 也可以分开启动：
 
@@ -33,6 +33,29 @@ backend/.venv/bin/uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port
 npm --prefix frontend install
 npm --prefix frontend run dev
 ```
+
+## 部署
+
+生产环境是一个进程。FastAPI 监听 `0.0.0.0:$PORT`（没设置时是 8080），继续提供全部 `/api/*`。页面是 Vite 构建出的 `frontend/dist`，挂在 `/`。不是接口、也不是静态文件的路径会返回 `index.html`，方便直接打开任意地址。不需要 API key。行情缓存在这一个进程的内存里，不要把同一个服务开成多个 worker。
+
+在本机构建并运行：
+
+```bash
+docker build -t shengying-workbench .
+docker run --rm -p 8080:8080 -e PORT=8080 shengying-workbench
+```
+
+- 页面：http://127.0.0.1:8080
+- 健康检查：http://127.0.0.1:8080/api/health
+
+放到 Render、Railway、Fly 这类平台时，按一个 Docker Web 服务来配：
+
+- 用仓库根目录的 `Dockerfile`，构建上下文也是仓库根目录
+- 平台会注入 `$PORT`，容器监听这个端口
+- 健康检查路径填 `/api/health`
+- 仓库里的 `render.yaml` 就是这一份服务的 Render 蓝图；其他平台用同样的镜像和健康检查即可
+
+不要在这里填写第三方主机的账号。镜像本身不依赖密钥。
 
 ## 页面上有什么
 
