@@ -1,0 +1,218 @@
+"""胜赢工作台 HTTP 接口。"""
+
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+from app.cache import UpstreamError
+from app.clock import session_info
+from app.market import (
+    Hub,
+    board_public,
+    clean_codes,
+    get_boards,
+    get_breadth,
+    get_flow,
+    get_global,
+    get_indices,
+    get_lhb,
+    get_limits,
+    get_recap,
+    get_stock_detail,
+    get_stock_list,
+    get_unusual,
+    search,
+    stock_public,
+)
+from app.score import spec_payload
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app.state.hub = Hub()
+    yield
+    await app.state.hub.aclose()
+
+
+app = FastAPI(title="胜赢工作台", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET"],
+    allow_headers=["*"],
+)
+
+
+def fail(exc: UpstreamError) -> JSONResponse:
+    return JSONResponse(status_code=502, content={"ok": False, "error": str(exc), "source": exc.source})
+
+
+def ok(data, stale: bool = False, source: str = ""):
+    return {"ok": True, "stale": stale, "source": source, "data": data}
+
+
+def hub_of(request: Request) -> Hub:
+    return request.app.state.hub
+
+
+@app.get("/api/health")
+def health():
+    info = session_info()
+    return {"status": "ok", "app": "shengying", "time": info["now"], "phase": info["phase"]}
+
+
+@app.get("/api/session")
+def session():
+    return ok(session_info(), source="本地时钟")
+
+
+@app.get("/api/score/spec")
+def score_spec():
+    return ok(spec_payload(), source="胜赢工作台")
+
+
+@app.get("/api/indices")
+async def indices(request: Request):
+    try:
+        data, stale = await get_indices(hub_of(request))
+    except UpstreamError as exc:
+        return fail(exc)
+    payload = {**data, "session": session_info()["label"]}
+    return ok(payload, stale, "腾讯行情")
+
+
+@app.get("/api/global")
+async def global_indices(request: Request):
+    try:
+        data, stale = await get_global(hub_of(request))
+    except UpstreamError as exc:
+        return fail(exc)
+    return ok(data, stale, (data or {}).get("source") or "东方财富外围指数")
+
+
+@app.get("/api/breadth")
+async def breadth(request: Request):
+    try:
+        data, stale = await get_breadth(hub_of(request))
+    except UpstreamError as exc:
+        return fail(exc)
+    return ok(data, stale, "东方财富")
+
+
+@app.get("/api/boards")
+async def boards(request: Request, kind: str = Query("industry")):
+    try:
+        data, stale = await get_boards(hub_of(request), kind)
+    except UpstreamError as exc:
+        return fail(exc)
+    payload = {**data, "items": [board_public(row) for row in data["items"]]}
+    return ok(payload, stale, data.get("source") or "")
+
+
+@app.get("/api/stocks")
+async def stocks(
+    request: Request,
+    scope: str = Query("board"),
+    node: str = Query(""),
+    codes: str = Query(""),
+):
+    try:
+        if scope == "codes":
+            parsed = clean_codes(codes)
+            data, stale = await get_stock_list(hub_of(request), node=None, codes=parsed, scope="codes")
+        elif scope == "market":
+            data, stale = await get_stock_list(hub_of(request), node=node or "hs_a", codes=None, scope="market")
+        elif scope == "board":
+            if not node:
+                raise UpstreamError("参数", "还没有选择板块")
+            data, stale = await get_stock_list(hub_of(request), node=node, codes=None, scope="board")
+        else:
+            raise UpstreamError("参数", "个股范围不正确")
+    except UpstreamError as exc:
+        return fail(exc)
+    payload = {**data, "items": [stock_public(row) for row in data["items"]]}
+    return ok(payload, stale, data.get("source") or "")
+
+
+@app.get("/api/stock/{code}")
+async def stock_detail(
+    code: str,
+    request: Request,
+    industry_pct: str = Query(""),
+    leader: str = Query(""),
+    industry_name: str = Query(""),
+):
+    parsed_pct = None
+    if industry_pct != "":
+        try:
+            parsed_pct = float(industry_pct)
+        except ValueError:
+            return fail(UpstreamError("参数", "板块涨幅参数不正确"))
+    leader_flag = True if leader == "1" else False if leader == "0" else None
+    try:
+        data, stale = await get_stock_detail(hub_of(request), code, parsed_pct, leader_flag, industry_name or None)
+    except UpstreamError as exc:
+        return fail(exc)
+    payload = {**data, "quote": stock_public(data["quote"])}
+    return ok(payload, stale, data.get("source") or "腾讯行情")
+
+
+@app.get("/api/limits")
+async def limits(request: Request):
+    try:
+        data, stale = await get_limits(hub_of(request))
+    except UpstreamError as exc:
+        return fail(exc)
+    return ok(data, stale, data.get("source") or "")
+
+
+@app.get("/api/flow")
+async def flow(request: Request, kind: str = Query("industry")):
+    try:
+        data, stale = await get_flow(hub_of(request), kind)
+    except UpstreamError as exc:
+        return fail(exc)
+    items = data["items"]
+    if kind == "stock":
+        public = items
+    else:
+        public = [board_public(row) for row in items]
+    return ok({**data, "items": public}, stale, data.get("source") or "")
+
+
+@app.get("/api/lhb")
+async def lhb(request: Request):
+    try:
+        data, stale = await get_lhb(hub_of(request))
+    except UpstreamError as exc:
+        return fail(exc)
+    return ok(data, stale, data.get("source") or "")
+
+
+@app.get("/api/unusual")
+async def unusual(request: Request):
+    try:
+        data, stale = await get_unusual(hub_of(request))
+    except UpstreamError as exc:
+        return fail(exc)
+    return ok(data, stale, "行情差分 + 东方财富涨停专题")
+
+
+@app.get("/api/recap")
+async def recap(request: Request):
+    try:
+        data, stale = await get_recap(hub_of(request))
+    except UpstreamError as exc:
+        return fail(exc)
+    return ok(data, stale, "本页行情整理")
+
+
+@app.get("/api/search")
+async def search_api(request: Request, q: str = Query("")):
+    try:
+        data = await search(hub_of(request), q)
+    except UpstreamError as exc:
+        return fail(exc)
+    return ok(data, source="新浪板块目录 + 东方财富搜索")

@@ -1,0 +1,235 @@
+import { useMemo, useState } from "react"
+import type { Stock, StockList } from "../types"
+import { amount, num, pct, toneClass, yi } from "../format"
+import { ScoreMark } from "./ScoreMark"
+
+type SortKey = "score" | "pct" | "speed" | "turnover" | "volume_ratio" | "amplitude" | "float_mv" | "amount" | "amount_rank" | "code" | "name"
+type Dir = "asc" | "desc"
+type MarketFilter = "all" | "sh" | "sz" | "chinext" | "star" | "bse"
+
+const MARKETS: { id: MarketFilter; label: string; node: string }[] = [
+  { id: "all", label: "全部", node: "hs_a" },
+  { id: "sh", label: "沪", node: "sh_a" },
+  { id: "sz", label: "深", node: "sz_a" },
+  { id: "chinext", label: "创", node: "cyb" },
+  { id: "star", label: "科", node: "kcb" },
+  { id: "bse", label: "北", node: "hs_bjs" },
+]
+
+const COLUMNS: { key: SortKey; label: string; title?: string }[] = [
+  { key: "code", label: "代码" },
+  { key: "name", label: "名称" },
+  { key: "score", label: "适配度", title: "默认按适配度从高到低。缺数据的子项不计入。" },
+  { key: "pct", label: "涨幅" },
+  { key: "speed", label: "涨速", title: "交易时段按约一分钟前的快照计算。收盘后为空。" },
+  { key: "turnover", label: "换手" },
+  { key: "volume_ratio", label: "量比" },
+  { key: "amplitude", label: "振幅" },
+  { key: "float_mv", label: "流通市值" },
+  { key: "amount", label: "成交额" },
+  { key: "amount_rank", label: "成交额序", title: "当前结果里按成交额的名次，不是全市场人气榜。" },
+]
+
+function read(row: Stock, key: SortKey): number | string | null {
+  if (key === "score") return row.score
+  return row[key]
+}
+
+export function StockTable({
+  mode,
+  list,
+  error,
+  loading,
+  stale,
+  boardName,
+  stars,
+  marketNode,
+  onMarket,
+  onMode,
+  onOpen,
+  onToggleStar,
+  onExplain,
+}: {
+  mode: "board" | "market" | "watch"
+  list: StockList | null
+  error: string
+  loading: boolean
+  stale: boolean
+  boardName: string
+  stars: string[]
+  marketNode: string
+  onMarket: (node: string) => void
+  onMode: (mode: "board" | "market" | "watch") => void
+  onOpen: (code: string, name: string) => void
+  onToggleStar: (code: string) => void
+  onExplain: () => void
+}) {
+  const [sort, setSort] = useState<{ key: SortKey; dir: Dir }>({ key: "score", dir: "desc" })
+  const [minPct, setMinPct] = useState("")
+  const [minTurn, setMinTurn] = useState("")
+  const [hideSt, setHideSt] = useState(false)
+  const [localMarket, setLocalMarket] = useState<MarketFilter>("all")
+
+  const rows = useMemo(() => {
+    const source = list?.items ?? []
+    const minP = minPct === "" ? null : Number(minPct)
+    const minT = minTurn === "" ? null : Number(minTurn)
+    const filtered = source.filter((row) => {
+      if (mode !== "market" && localMarket !== "all" && row.market !== localMarket) return false
+      if (hideSt && row.st) return false
+      if (minP != null && !Number.isNaN(minP) && (row.pct == null || row.pct < minP)) return false
+      if (minT != null && !Number.isNaN(minT) && (row.turnover == null || row.turnover < minT)) return false
+      return true
+    })
+    const decorated = [...filtered]
+    decorated.sort((a, b) => {
+      const va = read(a, sort.key)
+      const vb = read(b, sort.key)
+      const emptyA = va == null || va === ""
+      const emptyB = vb == null || vb === ""
+      if (emptyA && emptyB) return 0
+      if (emptyA) return 1
+      if (emptyB) return -1
+      let delta = 0
+      if (typeof va === "number" && typeof vb === "number") delta = va - vb
+      else delta = String(va).localeCompare(String(vb), "zh")
+      return sort.dir === "asc" ? delta : -delta
+    })
+    return decorated
+  }, [list, minPct, minTurn, hideSt, localMarket, mode, sort])
+
+  function toggle(key: SortKey) {
+    setSort((current) => {
+      if (current.key !== key) return { key, dir: key === "name" || key === "code" ? "asc" : "desc" }
+      return { key, dir: current.dir === "desc" ? "asc" : "desc" }
+    })
+  }
+
+  const summary = list?.summary
+  return (
+    <section className="mt-3 rounded-xl border border-line bg-panel">
+      <header className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
+        <div className="flex rounded-lg bg-ink p-0.5 text-sm">
+          {([
+            ["board", "板块成分"],
+            ["market", "全市场"],
+            ["watch", `自选 ${stars.length}`],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`rounded-md px-2.5 py-1 ${mode === id ? "bg-panel-2 text-paper" : "text-muted"}`}
+              onClick={() => onMode(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="text-sm">
+          {mode === "watch" ? "自选" : boardName || "个股"}
+          {summary && <span className="ml-2 text-[12px] text-muted">涨 {summary.up} / 跌 {summary.down} / 平 {summary.flat}</span>}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-1.5 text-[12px]">
+          {MARKETS.map((item) => {
+            const active = mode === "market" ? marketNode === item.node : localMarket === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className={`rounded-md px-2 py-1 ${active ? "bg-panel-2 text-paper" : "text-muted"}`}
+                onClick={() => {
+                  if (mode === "market") onMarket(item.node)
+                  else setLocalMarket(item.id)
+                }}
+              >
+                {item.label}
+              </button>
+            )
+          })}
+          <label className="ml-1 text-muted">
+            涨幅≥
+            <input value={minPct} onChange={(event) => setMinPct(event.target.value)} className="num ml-1 w-14 rounded border border-line bg-ink px-1 py-0.5" />
+          </label>
+          <label className="text-muted">
+            换手≥
+            <input value={minTurn} onChange={(event) => setMinTurn(event.target.value)} className="num ml-1 w-14 rounded border border-line bg-ink px-1 py-0.5" />
+          </label>
+          <label className="text-muted">
+            <input type="checkbox" className="mr-1" checked={hideSt} onChange={(event) => setHideSt(event.target.checked)} />
+            隐藏 ST
+          </label>
+          <button type="button" className="rounded-md px-2 py-1 text-gold" onClick={onExplain}>适配度说明</button>
+        </div>
+      </header>
+      <p className="px-3 py-1.5 text-[11px] text-muted">
+        {stale ? "沿用稍早快照。 " : ""}
+        {list?.slice_note || (loading ? "个股加载中" : "")}
+        {list?.industry_note ? ` 板块比较：${list.industry_note}。` : ""}
+        {error ? ` ${error}` : ""}
+      </p>
+      <div className="scroll max-h-[560px] overflow-auto">
+        <table className="w-full min-w-[1100px] border-collapse text-left text-[13px]">
+          <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
+            <tr>
+              <th className="px-2 py-1.5 font-normal"> </th>
+              {COLUMNS.map((column) => (
+                <th key={column.key} className="px-2 py-1.5 font-normal">
+                  <button type="button" title={column.title} className="inline-flex items-center gap-1" onClick={() => toggle(column.key)}>
+                    {column.label}
+                    {sort.key === column.key ? (sort.dir === "desc" ? " ↓" : " ↑") : ""}
+                  </button>
+                </th>
+              ))}
+              <th className="px-2 py-1.5 font-normal" title="只有今日涨停池提供连板和几天几板">连板</th>
+              <th className="px-2 py-1.5 font-normal">细分</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.code} className="cursor-pointer border-t border-line/70 hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
+                <td className="px-2">
+                  <button
+                    type="button"
+                    aria-pressed={stars.includes(row.code)}
+                    aria-label={stars.includes(row.code) ? "移出自选" : "加入自选"}
+                    className={`text-base ${stars.includes(row.code) ? "text-gold" : "text-muted"}`}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onToggleStar(row.code)
+                    }}
+                  >
+                    {stars.includes(row.code) ? "★" : "☆"}
+                  </button>
+                </td>
+                <td className="num px-2 text-muted">{row.code}</td>
+                <td className="px-2">{row.name}</td>
+                <td className="px-2"><ScoreMark adapt={row.adapt} /></td>
+                <td className={`num px-2 ${toneClass(row.pct)}`}>{pct(row.pct)}</td>
+                <td className={`num px-2 ${toneClass(row.speed)}`}>{pct(row.speed)}</td>
+                <td className="num px-2">{row.turnover == null ? "—" : `${num(row.turnover)}%`}</td>
+                <td className="num px-2">{num(row.volume_ratio)}</td>
+                <td className="num px-2">{row.amplitude == null ? "—" : `${num(row.amplitude)}%`}</td>
+                <td className="num px-2">{yi(row.float_mv)}</td>
+                <td className="num px-2">{amount(row.amount)}</td>
+                <td className="num px-2">{row.amount_rank ?? "—"}</td>
+                <td className="px-2 text-gold">{row.limit_text || "—"}</td>
+                <td className="px-2 text-muted">{row.industry_name || (mode === "board" ? boardName : "—")}</td>
+              </tr>
+            ))}
+            {rows.length === 0 && (
+              <tr>
+                <td colSpan={14} className="px-3 py-8 text-sm text-muted">
+                  {mode === "watch" && stars.length === 0
+                    ? "还没有自选。在个股表里点星标，只保存在这台浏览器。"
+                    : loading
+                      ? "个股加载中"
+                      : "当前筛选下没有股票"}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  )
+}

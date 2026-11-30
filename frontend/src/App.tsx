@@ -1,0 +1,399 @@
+import { useEffect, useRef, useState } from "react"
+import { api } from "./api"
+import { BoardTable } from "./components/BoardTable"
+import { BreadthBar } from "./components/BreadthBar"
+import { IndexStrip } from "./components/IndexStrip"
+import { SidePanel } from "./components/SidePanel"
+import { StockDrawer } from "./components/StockDrawer"
+import { StockTable } from "./components/StockTable"
+import { TopBar } from "./components/TopBar"
+import type { Board, Breadth, GlobalQuote, Indices, SearchHit, Selection, Session, Spec, StockList } from "./types"
+import { loadWatchlist, saveWatchlist } from "./watchlist"
+
+function messageOf(err: unknown) {
+  return err instanceof Error ? err.message : "加载失败"
+}
+
+export default function App() {
+  const [session, setSession] = useState<Session | null>(null)
+  const [indices, setIndices] = useState<Indices | null>(null)
+  const [globals, setGlobals] = useState<GlobalQuote[]>([])
+  const [breadth, setBreadth] = useState<Breadth | null>(null)
+  const [boards, setBoards] = useState<Board[]>([])
+  const [boardStats, setBoardStats] = useState<Record<string, StockList["summary"]>>({})
+  const [kind, setKind] = useState<"industry" | "concept">("industry")
+  const [selection, setSelection] = useState<Selection | null>(null)
+  const [mode, setMode] = useState<"board" | "market" | "watch">("board")
+  const [marketNode, setMarketNode] = useState("hs_a")
+  const [stockData, setStockData] = useState<StockList | null>(null)
+  const [stars, setStars] = useState<string[]>(() => loadWatchlist())
+  const [query, setQuery] = useState("")
+  const [hits, setHits] = useState<SearchHit[]>([])
+  const [drawer, setDrawer] = useState<{ code: string; name: string } | null>(null)
+  const [spec, setSpec] = useState<Spec | null>(null)
+  const [showSpec, setShowSpec] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [stale, setStale] = useState(false)
+  const [errors, setErrors] = useState({ indices: "", global: "", breadth: "", boards: "", stocks: "" })
+  const [stockLoading, setStockLoading] = useState(false)
+  const listKey = useRef("")
+  const indexEvery = session?.polls.indices
+  const boardEvery = session?.polls.boards
+  const stockEvery = session?.polls.stocks
+  const heavyEvery = session?.polls.heavy
+  const phase = session?.phase
+
+  useEffect(() => {
+    saveWatchlist(stars)
+  }, [stars])
+
+  useEffect(() => {
+    let dead = false
+    const pull = () => {
+      api<Session>("/api/session")
+        .then((res) => {
+          if (!dead) setSession(res.data)
+        })
+        .catch(() => {})
+    }
+    pull()
+    const timer = window.setInterval(pull, 20000)
+    return () => {
+      dead = true
+      window.clearInterval(timer)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!indexEvery) return
+    let dead = false
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      setBusy(true)
+      try {
+        const res = await api<Indices>("/api/indices")
+        if (!dead) {
+          setIndices(res.data)
+          setStale(res.stale)
+          setErrors((prev) => ({ ...prev, indices: "" }))
+        }
+      } catch (err) {
+        if (!dead) setErrors((prev) => ({ ...prev, indices: messageOf(err) }))
+      } finally {
+        if (!dead) setBusy(false)
+      }
+      if (!dead) timer = window.setTimeout(run, indexEvery * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [indexEvery, phase])
+
+  useEffect(() => {
+    if (!heavyEvery) return
+    let dead = false
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      try {
+        const res = await api<{ items: GlobalQuote[] }>("/api/global")
+        if (!dead) {
+          setGlobals(res.data.items)
+          setErrors((prev) => ({ ...prev, global: "" }))
+        }
+      } catch (err) {
+        if (!dead) setErrors((prev) => ({ ...prev, global: `外围指数暂不可用：${messageOf(err)}` }))
+      }
+      if (!dead) timer = window.setTimeout(run, heavyEvery * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [heavyEvery, phase])
+
+  useEffect(() => {
+    if (!heavyEvery) return
+    let dead = false
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      try {
+        const res = await api<Breadth>("/api/breadth")
+        if (!dead) {
+          setBreadth(res.data)
+          setErrors((prev) => ({ ...prev, breadth: "" }))
+        }
+      } catch (err) {
+        if (!dead) setErrors((prev) => ({ ...prev, breadth: messageOf(err) }))
+      }
+      if (!dead) timer = window.setTimeout(run, heavyEvery * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [heavyEvery, phase])
+
+  useEffect(() => {
+    if (!boardEvery) return
+    let dead = false
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      try {
+        const res = await api<{ items: Board[]; source: string }>(`/api/boards?kind=${kind}`)
+        if (!dead) {
+          setBoards(res.data.items)
+          setStale((prev) => prev || res.stale)
+          setErrors((prev) => ({ ...prev, boards: "" }))
+        }
+      } catch (err) {
+        if (!dead) setErrors((prev) => ({ ...prev, boards: messageOf(err) }))
+      }
+      if (!dead) timer = window.setTimeout(run, boardEvery * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [kind, boardEvery, phase])
+
+  useEffect(() => {
+    if (mode !== "board" || boards.length === 0) return
+    if (selection && selection.kind === kind) return
+    const first = boards[0]
+    setSelection({ id: first.id, name: first.name, kind })
+  }, [boards, kind, mode, selection])
+
+  const boardId = selection?.id || ""
+  const watchKey = mode === "watch" ? stars.join(",") : ""
+  useEffect(() => {
+    if (!stockEvery) return
+    const requestKey = `${mode}|${boardId}|${marketNode}|${watchKey}`
+    const switched = listKey.current !== requestKey
+    listKey.current = requestKey
+    if (mode === "board" && !boardId) return
+    if (mode === "watch" && watchKey === "") {
+      setStockData(null)
+      setStockLoading(false)
+      setErrors((prev) => ({ ...prev, stocks: "" }))
+      return
+    }
+    let dead = false
+    let timer = 0
+    if (switched) setStockData(null)
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      const path = mode === "watch"
+        ? `/api/stocks?scope=codes&codes=${watchKey}`
+        : mode === "market"
+          ? `/api/stocks?scope=market&node=${marketNode}`
+          : `/api/stocks?scope=board&node=${boardId}`
+      setStockLoading(true)
+      try {
+        const res = await api<StockList>(path)
+        if (!dead) {
+          setStockData(res.data)
+          setErrors((prev) => ({ ...prev, stocks: "" }))
+        }
+      } catch (err) {
+        if (!dead) setErrors((prev) => ({ ...prev, stocks: messageOf(err) }))
+      } finally {
+        if (!dead) setStockLoading(false)
+      }
+      if (!dead) timer = window.setTimeout(run, stockEvery * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [mode, boardId, marketNode, watchKey, stockEvery, phase])
+
+  useEffect(() => {
+    const text = query.trim()
+    if (!text) {
+      setHits([])
+      return
+    }
+    const timer = window.setTimeout(() => {
+      api<{ items: SearchHit[] }>(`/api/search?q=${encodeURIComponent(text)}`)
+        .then((res) => setHits(res.data.items))
+        .catch(() => setHits([]))
+    }, 220)
+    return () => window.clearTimeout(timer)
+  }, [query])
+
+  useEffect(() => {
+    if (!showSpec || spec) return
+    api<Spec>("/api/score/spec").then((res) => setSpec(res.data)).catch(() => {})
+  }, [showSpec, spec])
+
+  function toggleStar(code: string) {
+    setStars((prev) => (prev.includes(code) ? prev.filter((item) => item !== code) : [code, ...prev]))
+  }
+
+  const listMatches = Boolean(
+    stockData && (
+      (mode === "board" && stockData.scope === "board" && stockData.node === selection?.id) ||
+      (mode === "market" && stockData.scope === "market" && stockData.node === marketNode) ||
+      (mode === "watch" && stockData.scope === "codes")
+    ),
+  )
+  const visibleStocks = listMatches ? stockData : null
+
+  useEffect(() => {
+    if (visibleStocks?.scope === "board" && visibleStocks.node && visibleStocks.summary) {
+      const node = visibleStocks.node
+      const summary = visibleStocks.summary
+      setBoardStats((prev) => ({ ...prev, [node]: summary }))
+    }
+  }, [visibleStocks])
+
+  const shownBoards = boards.map((board) => {
+    const summary = board.id ? boardStats[board.id] : undefined
+    if (!summary) return board
+    return {
+      ...board,
+      up: summary.up,
+      down: summary.down,
+      flat: summary.flat,
+      vs_open: summary.vs_open,
+      limit_up: summary.limit_up,
+      broken: summary.broken,
+      limit_down: summary.limit_down,
+      count: summary.count || board.count,
+    }
+  })
+
+  const openedInBoard = Boolean(
+    drawer && mode === "board" && visibleStocks?.items.some((row) => row.code === drawer.code),
+  )
+  const drawerLeader = openedInBoard && visibleStocks?.leader_code ? visibleStocks.leader_code === drawer?.code : null
+
+  return (
+    <div className="min-h-screen">
+      <TopBar
+        session={session}
+        quoteTime={indices?.quote_time || null}
+        quoteDate={indices?.quote_date || null}
+        busy={busy}
+        stale={stale}
+        query={query}
+        hits={hits}
+        onQuery={setQuery}
+        onPick={(hit) => {
+          setQuery("")
+          setHits([])
+          if (hit.type === "stock") {
+            setDrawer({ code: hit.code, name: hit.name })
+            return
+          }
+          setMode("board")
+          setKind(hit.kind)
+          setSelection({ id: hit.id, name: hit.name, kind: hit.kind, pinned: true })
+        }}
+      />
+      <main className="mx-auto max-w-[1680px] px-3 pb-10">
+        <IndexStrip items={indices?.items || []} error={errors.indices} globalItems={globals} globalError={errors.global} />
+        <BreadthBar data={breadth} error={errors.breadth} />
+        <div className="mt-3 grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(340px,0.8fr)]">
+          <BoardTable
+            kind={kind}
+            items={shownBoards}
+            selectedId={mode === "board" ? selection?.id || null : null}
+            error={errors.boards}
+            stale={stale}
+            source={boards[0]?.source || ""}
+            onKind={(next) => {
+              setKind(next)
+              setSelection(null)
+              setMode("board")
+            }}
+            onSelect={(board) => {
+              setMode("board")
+              setKind(board.kind)
+              setSelection({ id: board.id, name: board.name, kind: board.kind })
+            }}
+          />
+          <SidePanel session={session} onOpen={(code, name) => setDrawer({ code, name })} />
+        </div>
+        {selection?.pinned && mode === "board" && !boards.some((board) => board.id === selection.id) && (
+          <p className="mt-3 text-[12px] text-muted">当前是搜索到的板块「{selection.name}」，不在上方涨幅榜里。</p>
+        )}
+        <StockTable
+          key={`${mode}|${mode === "market" ? marketNode : selection?.id || "watch"}`}
+          mode={mode}
+          list={visibleStocks}
+          error={errors.stocks}
+          loading={stockLoading}
+          stale={stale}
+          boardName={mode === "market" ? visibleStocks?.name || "全市场" : selection?.name || visibleStocks?.name || ""}
+          stars={stars}
+          marketNode={marketNode}
+          onMarket={(node) => {
+            setMode("market")
+            setMarketNode(node)
+          }}
+          onMode={setMode}
+          onOpen={(code, name) => setDrawer({ code, name })}
+          onToggleStar={toggleStar}
+          onExplain={() => setShowSpec(true)}
+        />
+        <p className="mt-3 text-center text-[11px] text-muted">红涨绿跌。行情仅供复盘，不构成投资建议。</p>
+      </main>
+      {drawer && (
+        <StockDrawer
+          key={drawer.code}
+          code={drawer.code}
+          name={drawer.name}
+          industryPct={openedInBoard ? visibleStocks?.industry_pct ?? null : null}
+          leader={drawerLeader}
+          industryName={openedInBoard ? selection?.name || "" : ""}
+          starred={stars.includes(drawer.code)}
+          onToggle={() => toggleStar(drawer.code)}
+          onClose={() => setDrawer(null)}
+        />
+      )}
+      {showSpec && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setShowSpec(false)}>
+          <div role="dialog" aria-modal="true" aria-label="适配度说明" className="max-h-[80vh] w-full max-w-2xl overflow-auto rounded-xl border border-line bg-ink p-5" onClick={(event) => event.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg">适配度说明</h2>
+              <button type="button" className="rounded-md border border-line px-2 py-1 text-sm" onClick={() => setShowSpec(false)}>关闭</button>
+            </div>
+            {!spec && <p className="mt-3 text-sm text-muted">说明加载中</p>}
+            {spec?.sections.map((section) => (
+              <section key={section.title} className="mt-4">
+                <h3 className="text-sm text-gold">{section.title}</h3>
+                <p className="mt-1 text-sm leading-6 text-paper/90">{section.body}</p>
+              </section>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

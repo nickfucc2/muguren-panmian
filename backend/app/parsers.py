@@ -1,0 +1,542 @@
+"""把公开行情原文解析成内部结构。解析失败抛 ValueError，不填猜测值。"""
+
+import json
+import re
+
+from pypinyin import Style, lazy_pinyin
+
+
+def fnum(value) -> float | None:
+    if value is None or value is False:
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and value != value:
+            return None
+        return float(value)
+    text = str(value).strip().replace("%", "").replace(",", "")
+    if text in {"", "-", "--", "—", "null", "None"}:
+        return None
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+def norm_code(value) -> str:
+    text = str(value or "").strip()
+    if text.lower().startswith(("sh", "sz", "bj")):
+        text = text[2:]
+    if text.isdigit() and len(text) < 6:
+        return text.zfill(6)
+    return text
+
+
+def market_of(code: str) -> str:
+    if code.startswith(("688", "689")):
+        return "star"
+    if code.startswith(("300", "301")):
+        return "chinext"
+    if code.startswith(("43", "83", "87", "82", "920")) or (len(code) == 6 and code[:1] in {"4", "8"}):
+        return "bse"
+    if code.startswith("6"):
+        return "sh"
+    if code.startswith(("0", "3")):
+        return "sz"
+    return "other"
+
+
+def tencent_symbol(code: str) -> str:
+    lowered = code.lower()
+    if lowered.startswith(("sh", "sz", "bj")):
+        return lowered
+    market = market_of(code)
+    if market == "bse":
+        return "bj" + code
+    if market in {"sh", "star"}:
+        return "sh" + code
+    if market == "other" and code.startswith("6"):
+        return "sh" + code
+    return "sz" + code
+
+
+def is_st_name(name: str | None) -> bool:
+    if not name:
+        return False
+    return "ST" in "".join(name.split()).upper()
+
+
+def pinyin_keys(name: str) -> tuple[str, str]:
+    full = "".join(lazy_pinyin(name or ""))
+    initials = "".join(lazy_pinyin(name or "", style=Style.FIRST_LETTER))
+    full = re.sub(r"[^a-z]", "", full.lower())
+    initials = re.sub(r"[^a-z]", "", initials.lower())
+    return full, initials
+
+
+def fmt_hms(value) -> str | None:
+    if value is None or value == "":
+        return None
+    try:
+        text = str(int(float(value))).zfill(6)
+    except (TypeError, ValueError):
+        return None
+    return f"{text[0:2]}:{text[2:4]}:{text[4:6]}"
+
+
+def fmt_quote_time(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    text = raw.strip()
+    if re.fullmatch(r"\d{14}", text):
+        return f"{text[0:4]}-{text[4:6]}-{text[6:8]} {text[8:10]}:{text[10:12]}:{text[12:14]}"
+    return text
+
+
+def quote_date(raw: str | None) -> str | None:
+    formatted = fmt_quote_time(raw)
+    if not formatted:
+        return None
+    match = re.search(r"(\d{4})[-/](\d{2})[-/](\d{2})", formatted)
+    if not match:
+        return None
+    return f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+
+
+def parse_sina_industry_map(text: str) -> list[dict]:
+    match = re.search(r"=\s*(\{.*\})\s*;?\s*$", text, re.S)
+    if not match:
+        raise ValueError("行业原文里没有板块表")
+    payload = json.loads(match.group(1))
+    if not isinstance(payload, dict):
+        raise ValueError("行业原文不是对象")
+    rows = []
+    for raw in payload.values():
+        if not isinstance(raw, str):
+            continue
+        parts = raw.split(",")
+        if len(parts) < 13:
+            continue
+        code = norm_code(parts[8])
+        full, initials = pinyin_keys(parts[1])
+        rows.append({
+            "id": parts[0],
+            "name": parts[1],
+            "kind": "industry",
+            "count": int(float(parts[2])) if fnum(parts[2]) is not None else None,
+            "pct": fnum(parts[5]),
+            "amount": fnum(parts[7]),
+            "leader_code": code,
+            "leader_name": ",".join(parts[12:]),
+            "leader_pct": fnum(parts[9]),
+            "leader_price": fnum(parts[10]),
+            "pinyin": full,
+            "initials": initials,
+            "source": "新浪行业",
+        })
+    if not rows:
+        raise ValueError("行业表是空的")
+    return rows
+
+
+def parse_flow_rows(payload) -> list[dict]:
+    if isinstance(payload, dict) and payload.get("__ERROR"):
+        raise ValueError(payload.get("__ERRORMSG") or "资金流接口返回错误")
+    if not isinstance(payload, list):
+        raise ValueError("资金流格式异常")
+    rows = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        pct = fnum(item.get("avg_changeratio"))
+        leader_pct = fnum(item.get("ts_changeratio"))
+        ratio = fnum(item.get("ratioamount"))
+        name = item.get("name") or ""
+        full, initials = pinyin_keys(name)
+        rows.append({
+            "id": item.get("category") or "",
+            "name": name,
+            "pct": None if pct is None else pct * 100,
+            "net": fnum(item.get("netamount")),
+            "inflow": fnum(item.get("inamount")),
+            "outflow": fnum(item.get("outamount")),
+            "net_ratio": None if ratio is None else ratio * 100,
+            "leader_name": item.get("ts_name") or "",
+            "leader_code": norm_code(item.get("ts_symbol") or ""),
+            "leader_pct": None if leader_pct is None else leader_pct * 100,
+            "leader_price": fnum(item.get("ts_trade")),
+            "pinyin": full,
+            "initials": initials,
+        })
+    return rows
+
+
+def parse_sina_stock(row: dict) -> dict | None:
+    code = norm_code(row.get("code") or "")
+    if not code:
+        return None
+    price = fnum(row.get("trade"))
+    prev = fnum(row.get("settlement"))
+    high = fnum(row.get("high"))
+    low = fnum(row.get("low"))
+    opened = fnum(row.get("open"))
+    amplitude = None
+    if prev and prev > 0 and high is not None and low is not None:
+        amplitude = (high - low) / prev * 100
+    vs_open = None
+    if price is not None and opened and opened > 0:
+        vs_open = (price / opened - 1) * 100
+    nmc = fnum(row.get("nmc"))
+    total = fnum(row.get("mktcap"))
+    name = row.get("name") or ""
+    return {
+        "code": code,
+        "symbol": row.get("symbol") or "",
+        "name": name,
+        "price": price,
+        "pct": fnum(row.get("changepercent")),
+        "change": fnum(row.get("pricechange")),
+        "open": opened,
+        "high": high,
+        "low": low,
+        "prev_close": prev,
+        "amount": fnum(row.get("amount")),
+        "turnover": fnum(row.get("turnoverratio")),
+        "float_mv": None if nmc is None else nmc * 10000,
+        "total_mv": None if total is None else total * 10000,
+        "amplitude": amplitude,
+        "vs_open": vs_open,
+        "volume_ratio": None,
+        "time": row.get("ticktime") or "",
+        "market": market_of(code),
+        "st": is_st_name(name),
+    }
+
+
+def parse_tencent_quotes(text: str) -> list[dict]:
+    rows = []
+    for line in text.split(";"):
+        line = line.strip()
+        if "=\"" not in line:
+            continue
+        left, right = line.split("=\"", 1)
+        symbol = left.split("_")[-1]
+        fields = right.rstrip("\"").split("~")
+        if len(fields) < 34:
+            continue
+        amount_wan = fnum(fields[57]) if len(fields) > 57 else None
+        if amount_wan is None and len(fields) > 37:
+            amount_wan = fnum(fields[37])
+        rows.append({
+            "symbol": symbol,
+            "name": fields[1],
+            "code": norm_code(fields[2]),
+            "price": fnum(fields[3]),
+            "prev_close": fnum(fields[4]),
+            "open": fnum(fields[5]),
+            "time": fields[30],
+            "quote_time": fmt_quote_time(fields[30]),
+            "quote_date": quote_date(fields[30]),
+            "change": fnum(fields[31]),
+            "pct": fnum(fields[32]),
+            "high": fnum(fields[33]),
+            "low": fnum(fields[34]),
+            "amount": None if amount_wan is None else amount_wan * 10000,
+            "turnover": fnum(fields[38]) if len(fields) > 38 else None,
+            "amplitude": fnum(fields[43]) if len(fields) > 43 else None,
+            # 44 是流通市值（亿元），45 是总市值（亿元）。茅台两者相同，不能用来区分。
+            "float_mv": None if len(fields) <= 44 or fnum(fields[44]) is None else fnum(fields[44]) * 1e8,
+            "total_mv": None if len(fields) <= 45 or fnum(fields[45]) is None else fnum(fields[45]) * 1e8,
+            "volume_ratio": fnum(fields[49]) if len(fields) > 49 else None,
+        })
+    return rows
+
+
+def parse_minute(payload: dict, symbol: str) -> list[dict]:
+    node = (payload.get("data") or {}).get(symbol) or {}
+    series = ((node.get("data") or {}).get("data")) or []
+    points = []
+    if not isinstance(series, list):
+        return points
+    for row in series:
+        if not isinstance(row, str):
+            continue
+        bits = row.split()
+        price = fnum(bits[1]) if len(bits) > 1 else None
+        if price is None:
+            continue
+        points.append({"t": bits[0], "p": price})
+    return points
+
+
+def downsample(points: list[dict], limit: int = 48) -> list[float]:
+    if len(points) <= limit:
+        return [point["p"] for point in points]
+    if limit < 2:
+        return [points[-1]["p"]]
+    last = len(points) - 1
+    picked = []
+    for index in range(limit):
+        picked.append(points[round(index * last / (limit - 1))]["p"])
+    return picked
+
+
+def parse_fenbu(payload: dict) -> dict:
+    data = payload.get("data") or {}
+    buckets = data.get("fenbu")
+    if not isinstance(buckets, list):
+        raise ValueError("涨跌分布格式异常")
+    dist: dict[int, int] = {}
+    for item in buckets:
+        if not isinstance(item, dict):
+            continue
+        for key, value in item.items():
+            dist[int(key)] = int(value)
+    up = sum(value for key, value in dist.items() if key > 0)
+    down = sum(value for key, value in dist.items() if key < 0)
+    flat = dist.get(0, 0)
+    qdate = str(data.get("qdate") or "")
+    quote = None
+    if re.fullmatch(r"\d{8}", qdate):
+        quote = f"{qdate[0:4]}-{qdate[4:6]}-{qdate[6:8]}"
+    return {
+        "up": up,
+        "down": down,
+        "flat": flat,
+        "limit_up_bucket": dist.get(11, 0),
+        "limit_down_bucket": dist.get(-11, 0),
+        "quote_date": quote,
+        "source": "东方财富涨跌分布",
+    }
+
+
+def _pool_row(item: dict, kind: str) -> dict:
+    code = norm_code(item.get("c"))
+    stat = item.get("zttj") or {}
+    return {
+        "code": code,
+        "name": item.get("n") or "",
+        "price": None if fnum(item.get("p")) is None else fnum(item.get("p")) / 1000,
+        "pct": fnum(item.get("zdp")),
+        "amount": fnum(item.get("amount")),
+        "float_mv": fnum(item.get("ltsz")),
+        "turnover": fnum(item.get("hs")),
+        "boards": None if item.get("lbc") is None else int(item.get("lbc") or 0),
+        "first_time": fmt_hms(item.get("fbt")),
+        "last_time": fmt_hms(item.get("lbt")),
+        "seal": fnum(item.get("fund")),
+        "broken": None if item.get("zbc") is None else int(item.get("zbc") or 0),
+        "industry": item.get("hybk") or "",
+        "days": stat.get("days"),
+        "count_in_days": stat.get("ct"),
+        "kind": kind,
+        "market": market_of(code),
+        "st": is_st_name(item.get("n") or ""),
+    }
+
+
+def parse_limit_pool(payload: dict, kind: str) -> dict:
+    data = payload.get("data") or {}
+    pool = data.get("pool") or []
+    if pool is None:
+        pool = []
+    if not isinstance(pool, list):
+        raise ValueError("涨跌停池格式异常")
+    qdate = str(data.get("qdate") or "")
+    quote = None
+    if re.fullmatch(r"\d{8}", qdate):
+        quote = f"{qdate[0:4]}-{qdate[4:6]}-{qdate[6:8]}"
+    return {
+        "total": data.get("tc"),
+        "quote_date": quote,
+        "rows": [_pool_row(item, kind) for item in pool if isinstance(item, dict)],
+    }
+
+
+def board_text(row: dict) -> str | None:
+    days = row.get("days")
+    count = row.get("count_in_days")
+    if isinstance(days, int) and isinstance(count, int) and days > 0 and count > 0:
+        return f"{days}天{count}板"
+    boards = row.get("boards")
+    if isinstance(boards, int) and boards > 0:
+        return f"{boards}连板"
+    return None
+
+
+def parse_lhb(payload: dict) -> list[dict]:
+    result = payload.get("result") or {}
+    rows = result.get("data") or []
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        raise ValueError("龙虎榜格式异常")
+    parsed = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        trade_date = str(item.get("TRADE_DATE") or "")[:10]
+        parsed.append({
+            "code": norm_code(item.get("SECURITY_CODE")),
+            "name": item.get("SECURITY_NAME_ABBR") or "",
+            "reason": item.get("EXPLANATION") or item.get("EXPLAIN") or "",
+            "pct": fnum(item.get("CHANGE_RATE")),
+            "close": fnum(item.get("CLOSE_PRICE")),
+            "net": fnum(item.get("BILLBOARD_NET_AMT")),
+            "buy": fnum(item.get("BILLBOARD_BUY_AMT")),
+            "sell": fnum(item.get("BILLBOARD_SELL_AMT")),
+            "date": trade_date,
+        })
+    return parsed
+
+
+def parse_em_diff_flow(payload: dict) -> list[dict]:
+    data = payload.get("data") or {}
+    diff = data.get("diff") or []
+    if not isinstance(diff, list):
+        raise ValueError("个股资金格式异常")
+    rows = []
+    for item in diff:
+        if not isinstance(item, dict):
+            continue
+        code = norm_code(item.get("f12"))
+        rows.append({
+            "code": code,
+            "name": item.get("f14") or "",
+            "price": fnum(item.get("f2")),
+            "pct": fnum(item.get("f3")),
+            "amount": fnum(item.get("f6")),
+            "net": fnum(item.get("f62")),
+            "net_ratio": fnum(item.get("f184")),
+            "market": market_of(code),
+        })
+    return rows
+
+
+def parse_suggest(payload: dict) -> list[dict]:
+    table = (payload.get("QuotationCodeTable") or {}).get("Data") or []
+    if not isinstance(table, list):
+        return []
+    rows = []
+    for item in table:
+        if not isinstance(item, dict):
+            continue
+        classify = item.get("Classify") or ""
+        if classify and classify != "AStock":
+            continue
+        code = norm_code(item.get("Code") or item.get("UnifiedCode"))
+        if not re.fullmatch(r"\d{6}", code):
+            continue
+        rows.append({
+            "type": "stock",
+            "code": code,
+            "name": item.get("Name") or "",
+            "pinyin": (item.get("PinYin") or "").lower(),
+            "market": market_of(code),
+            "quote_id": item.get("QuoteID") or "",
+        })
+    return rows
+
+
+def parse_concepts(payload: dict) -> list[dict]:
+    diff = ((payload.get("data") or {}).get("diff")) or []
+    if not isinstance(diff, list):
+        return []
+    rows = []
+    for item in diff:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("f14")
+        if not name:
+            continue
+        rows.append({"code": item.get("f12") or "", "name": name, "pct": fnum(item.get("f3"))})
+    return rows
+
+
+def walk_nodes(node, path: list[str] | None = None):
+    path = path or []
+    if isinstance(node, list) and node and isinstance(node[0], str) and len(node) >= 3 and isinstance(node[2], str):
+        name = node[0]
+        if node[2] and "<" not in name:
+            yield path + [name], node[2]
+        if isinstance(node[1], list):
+            for child in node[1]:
+                yield from walk_nodes(child, path + [name])
+        return
+    if isinstance(node, list):
+        for child in node:
+            yield from walk_nodes(child, path)
+
+
+def node_kind(node_id: str) -> str | None:
+    if node_id.startswith(("new_", "sw1_", "sw2_", "sw3_", "hangye_")):
+        return "industry"
+    if node_id.startswith(("gn_", "chgn_")):
+        return "concept"
+    return None
+
+
+def parse_node_catalog(payload) -> list[dict]:
+    if not isinstance(payload, list):
+        raise ValueError("板块目录格式异常")
+    rows = []
+    seen = set()
+    for path, node_id in walk_nodes(payload):
+        kind = node_kind(node_id)
+        if kind is None or node_id in seen:
+            continue
+        seen.add(node_id)
+        name = path[-1]
+        full, initials = pinyin_keys(name)
+        rows.append({
+            "id": node_id,
+            "name": name,
+            "kind": kind,
+            "path": "/".join(path[-3:]),
+            "pinyin": full,
+            "initials": initials,
+        })
+    return rows
+
+
+def summarize_moves(pcts: list[float | None]) -> dict:
+    up = down = flat = 0
+    usable = []
+    for value in pcts:
+        if value is None:
+            continue
+        usable.append(value)
+        if value > 0:
+            up += 1
+        elif value < 0:
+            down += 1
+        else:
+            flat += 1
+    return {"up": up, "down": down, "flat": flat, "counted": up + down + flat}
+
+
+def median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / 2
+
+
+def ladder_groups(rows: list[dict]) -> list[dict]:
+    buckets: dict[str, list] = {"4": [], "3": [], "2": [], "1": []}
+    labels = {"4": "4连板及以上", "3": "3连板", "2": "2连板", "1": "首板"}
+    for row in rows:
+        boards = row.get("boards") or 1
+        key = "4" if boards >= 4 else str(boards if boards in {1, 2, 3} else 1)
+        buckets[key].append(row)
+    groups = []
+    for key in ("4", "3", "2", "1"):
+        stocks = sorted(buckets[key], key=lambda item: item.get("first_time") or "99:99:99")
+        if not stocks:
+            continue
+        groups.append({"key": key, "label": labels[key], "count": len(stocks), "stocks": stocks})
+    return groups

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="6" fill="#1c2319"/>
+  <rect x="3" y="3" width="26" height="26" rx="4" fill="none" stroke="#c73e3a" stroke-width="2"/>
+  <text x="16" y="22" text-anchor="middle" font-size="14" font-family="serif" fill="#e7eee0">胜</text>
+</svg>

@@ -1,0 +1,51 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Noto Sans SC", "IBM Plex Sans", "Source Han Sans SC", "PingFang SC", sans-serif;
+  --color-ink: #141814;
+  --color-panel: #1c2319;
+  --color-panel-2: #262e22;
+  --color-line: #343d2e;
+  --color-paper: #e7eee0;
+  --color-muted: #93a08a;
+  --color-up: #ef4d4d;
+  --color-down: #1fa971;
+  --color-gold: #d7b15a;
+  --color-seal: #c73e3a;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(ellipse 70% 42% at 0% -8%, rgba(199, 62, 58, 0.18), transparent 52%),
+    #141814;
+  color: var(--color-paper);
+  font-family: var(--font-sans);
+}
+
+.num {
+  font-family: "IBM Plex Sans", "Noto Sans SC", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.scroll {
+  scrollbar-color: #3c4636 transparent;
+  scrollbar-width: thin;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid #d7b15a;
+  outline-offset: 2px;
+}

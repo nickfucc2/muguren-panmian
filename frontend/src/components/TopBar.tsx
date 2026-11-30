@@ -1,0 +1,80 @@
+import type { SearchHit, Session } from "../types"
+import { clock } from "../format"
+
+export function TopBar({
+  session,
+  quoteTime,
+  quoteDate,
+  busy,
+  stale,
+  query,
+  hits,
+  onQuery,
+  onPick,
+}: {
+  session: Session | null
+  quoteTime: string | null
+  quoteDate: string | null
+  busy: boolean
+  stale: boolean
+  query: string
+  hits: SearchHit[]
+  onQuery: (value: string) => void
+  onPick: (hit: SearchHit) => void
+}) {
+  const active = session?.active
+  const poll = session?.polls.indices
+  return (
+    <header className="sticky top-0 z-30 border-b border-line/80 bg-ink/90 backdrop-blur">
+      <div className="mx-auto flex max-w-[1680px] flex-wrap items-center gap-3 px-3 py-2.5">
+        <div className="flex items-center gap-2.5">
+          <span className="grid h-9 w-9 place-items-center rounded-md border border-seal text-base text-paper" aria-hidden="true">
+            胜
+          </span>
+          <div>
+            <div className="text-[15px] font-medium leading-5">胜赢工作台</div>
+            <div className="text-[11px] text-muted">短线看盘</div>
+          </div>
+        </div>
+        <div className="relative min-w-[220px] flex-1">
+          <input
+            value={query}
+            onChange={(event) => onQuery(event.target.value)}
+            placeholder="代码 / 名称 / 拼音"
+            aria-label="搜索股票或板块"
+            className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm outline-none placeholder:text-muted"
+          />
+          {query.trim() && (
+            <ul className="absolute z-40 mt-1 max-h-80 w-full overflow-auto rounded-lg border border-line bg-panel py-1 shadow-2xl" role="listbox">
+              {hits.length === 0 && <li className="px-3 py-2 text-sm text-muted">没有匹配</li>}
+              {hits.map((hit) => (
+                <li key={hit.type === "stock" ? hit.code : hit.id}>
+                  <button
+                    type="button"
+                    className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-sm hover:bg-panel-2"
+                    onClick={() => onPick(hit)}
+                  >
+                    <span>{hit.name}</span>
+                    <span className="num text-[11px] text-muted">
+                      {hit.type === "stock" ? hit.code : hit.kind === "industry" ? "行业" : "概念"}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
+          <span className="inline-flex items-center gap-1.5 text-paper">
+            <span className={`h-1.5 w-1.5 rounded-full ${active ? "bg-up" : "bg-muted"}`} />
+            {session?.label || "读取时段"}
+          </span>
+          <span className="num">行情 {clock(quoteTime)}</span>
+          {quoteDate && <span className="num">{quoteDate}</span>}
+          <span>{busy ? "更新中" : stale ? "沿用稍早快照" : active ? `约 ${poll} 秒刷新` : "收盘快照"}</span>
+          <span>腾讯指数 · 东财外围/涨停 · 新浪板块</span>
+        </div>
+      </div>
+    </header>
+  )
+}
