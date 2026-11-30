@@ -20,6 +20,10 @@ export default function App() {
   const [globals, setGlobals] = useState<GlobalQuote[]>([])
   const [breadth, setBreadth] = useState<Breadth | null>(null)
   const [boards, setBoards] = useState<Board[]>([])
+  const [level2Parent, setLevel2Parent] = useState<Board | null>(null)
+  const [level2Boards, setLevel2Boards] = useState<Board[]>([])
+  const [level2Error, setLevel2Error] = useState("")
+  const [level2Loading, setLevel2Loading] = useState(false)
   const [boardStats, setBoardStats] = useState<Record<string, StockList["summary"]>>({})
   const [kind, setKind] = useState<"industry" | "concept">("industry")
   const [selection, setSelection] = useState<Selection | null>(null)
@@ -177,6 +181,38 @@ export default function App() {
     }
   }, [kind, boardEvery, phase])
 
+  const level2ParentId = level2Parent?.id
+  useEffect(() => {
+    if (!level2ParentId || kind !== "industry" || !boardEvery) return
+    let dead = false
+    let timer = 0
+    const parentId = level2ParentId
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      setLevel2Loading(true)
+      try {
+        const res = await api<{ items: Board[]; source: string }>(`/api/boards?kind=industry&parent=${parentId}`)
+        if (!dead) {
+          setLevel2Boards(res.data.items)
+          setLevel2Error("")
+        }
+      } catch (err) {
+        if (!dead) setLevel2Error(messageOf(err))
+      } finally {
+        if (!dead) setLevel2Loading(false)
+      }
+      if (!dead) timer = window.setTimeout(run, boardEvery * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [level2ParentId, kind, boardEvery, phase])
+
   useEffect(() => {
     if (mode !== "board" || boards.length === 0) return
     if (selection && selection.kind === kind) return
@@ -272,7 +308,8 @@ export default function App() {
     }
   }, [visibleStocks])
 
-  const shownBoards = boards.map((board) => {
+  const baseBoards = level2Parent && kind === "industry" ? level2Boards : boards
+  const shownBoards = baseBoards.map((board) => {
     const summary = board.id ? boardStats[board.id] : undefined
     if (!summary) return board
     return {
@@ -324,13 +361,30 @@ export default function App() {
             kind={kind}
             items={shownBoards}
             selectedId={mode === "board" ? selection?.id || null : null}
-            error={errors.boards}
+            error={level2Parent && kind === "industry" ? level2Error : errors.boards}
             stale={stale}
-            source={boards[0]?.source || ""}
+            source={(level2Parent && kind === "industry" ? level2Boards[0]?.source : boards[0]?.source) || ""}
+            drillParent={level2Parent && kind === "industry" ? level2Parent.name : null}
+            loading={level2Loading && kind === "industry" && Boolean(level2Parent)}
             onKind={(next) => {
               setKind(next)
+              setLevel2Parent(null)
+              setLevel2Boards([])
+              setLevel2Error("")
               setSelection(null)
               setMode("board")
+            }}
+            onDrill={(board) => {
+              setKind("industry")
+              setMode("board")
+              setLevel2Parent(board)
+              setLevel2Boards([])
+              setLevel2Error("")
+            }}
+            onBack={() => {
+              setLevel2Parent(null)
+              setLevel2Boards([])
+              setLevel2Error("")
             }}
             onSelect={(board) => {
               setMode("board")
@@ -340,7 +394,7 @@ export default function App() {
           />
           <SidePanel session={session} onOpen={(code, name) => setDrawer({ code, name })} />
         </div>
-        {selection?.pinned && mode === "board" && !boards.some((board) => board.id === selection.id) && (
+        {selection?.pinned && mode === "board" && !boards.some((board) => board.id === selection.id) && !level2Boards.some((board) => board.id === selection.id) && (
           <p className="mt-3 text-[12px] text-muted">当前是搜索到的板块「{selection.name}」，不在上方涨幅榜里。</p>
         )}
         <StockTable

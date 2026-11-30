@@ -32,7 +32,10 @@ from app.parsers import (
     parse_tencent_quotes,
     pinyin_keys,
     SHENWAN_LEVEL1_SOURCE,
+    SHENWAN_LEVEL2_SOURCE,
+    shenwan_family,
     shenwan_level1_nodes,
+    shenwan_level2_children,
     summarize_moves,
     summarize_shenwan_board,
     tencent_symbol,
@@ -482,13 +485,74 @@ async def _shenwan_industry_rows(hub: Hub) -> list[dict]:
     return rows
 
 
-async def get_boards(hub: Hub, kind: str) -> tuple[dict, bool]:
+async def _load_catalog(hub: Hub) -> list[dict]:
+    last: Exception | None = None
+    for _attempt in range(2):
+        try:
+            return await _catalog(hub)
+        except UpstreamError as exc:
+            last = exc
+    raise last or UpstreamError(SHENWAN_LEVEL1_SOURCE, "申万行业目录暂时没有返回")
+
+
+async def _shenwan_level2_rows(hub: Hub, parent_id: str) -> list[dict]:
+    """某个申万2021一级下面的二级。对不上二级时直接失败，不改用别的行业分类。"""
+    catalog = await _load_catalog(hub)
+    try:
+        children = shenwan_level2_children(catalog, parent_id)
+    except ValueError as exc:
+        raise UpstreamError(SHENWAN_LEVEL2_SOURCE, str(exc)) from exc
+    parent = next(row for row in catalog if row.get("id") == parent_id)
+    semaphore = asyncio.Semaphore(4)
+
+    async def load(node: dict):
+        async with semaphore:
+            try:
+                stocks, _truncated = await _sw_members(hub, node["id"])
+            except UpstreamError:
+                return None
+            if not stocks:
+                return None
+            board = summarize_shenwan_board(node, stocks, level=2)
+            board["parent_id"] = parent_id
+            board["parent_name"] = parent.get("name") or ""
+            return board
+
+    loaded = await asyncio.gather(*(load(node) for node in children))
+    rows = [row for row in loaded if row and row.get("pct") is not None]
+    if not rows:
+        raise UpstreamError(SHENWAN_LEVEL2_SOURCE, "这个申万一级的二级行情没有返回")
+    try:
+        pools = await get_pools(hub)
+    except UpstreamError:
+        pools = None
+    if pools:
+        zt = {item["code"] for item in pools["zt"]["rows"]}
+        zb = {item["code"] for item in pools["zb"]["rows"]}
+        dt = {item["code"] for item in pools["dt"]["rows"]}
+        for row in rows:
+            cached = hub.sw_members.get(row["id"])
+            codes = {stock["code"] for stock in (cached[1] if cached else [])}
+            row["limit_up"] = len(codes & zt)
+            row["broken"] = len(codes & zb)
+            row["limit_down"] = len(codes & dt)
+    return rows
+
+
+async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[dict, bool]:
     info = session_info()
     if kind not in {"industry", "concept"}:
         raise UpstreamError("参数", "板块类型只能是行业或概念")
+    if parent and kind != "industry":
+        raise UpstreamError("参数", "只有申万一级可以展开二级")
+    if parent and not re.fullmatch(r"sw1_\d{6}", parent):
+        raise UpstreamError("参数", "申万一级编号不正确")
 
     async def factory():
-        if kind == "industry":
+        if kind == "industry" and parent:
+            rows = await _shenwan_level2_rows(hub, parent)
+            source = SHENWAN_LEVEL2_SOURCE
+        elif kind == "industry":
             rows = await _shenwan_industry_rows(hub)
             source = SHENWAN_LEVEL1_SOURCE
         else:
@@ -523,7 +587,8 @@ async def get_boards(hub: Hub, kind: str) -> tuple[dict, bool]:
     else:
         ttl = ttl_for("boards", info)
         stale = 1200
-    return await hub.store.fetch(f"boards-{kind}", ttl, factory, stale=stale, fail_cooldown=20)
+    cache_key = f"boards-sw2-{parent}" if parent else f"boards-{kind}"
+    return await hub.store.fetch(cache_key, ttl, factory, stale=stale, fail_cooldown=20)
 
 
 async def _sina_stocks(hub: Hub, node: str, pages: int, num: int, sort: str) -> tuple[list[dict], bool]:
@@ -741,7 +806,12 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
             board_name = "自选"
         else:
             if scope == "board" and node:
-                await get_boards(hub, "industry")
+                if str(node).startswith("sw2_"):
+                    family = shenwan_family(node)
+                    if family:
+                        await get_boards(hub, "industry", parent=f"sw1_{family}000")
+                else:
+                    await get_boards(hub, "industry")
                 if node not in hub.board_meta:
                     await get_boards(hub, "concept")
             pages = 1 if scope == "market" else (8 if str(node).startswith("sw") else 4)
@@ -778,10 +848,14 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 board_name = (meta or {}).get("name") or ("沪深A股涨幅前排" if node == "hs_a" else node)
             if scope == "market":
                 slice_note = "只取该市场涨幅排序的前 100 只，不是全市场逐只打分。相对行业强度不计。"
+            elif str(node).startswith("sw2_") and truncated:
+                slice_note = "申万二级成分较多，这里最多展示前 800 只。量比来自腾讯行情。"
+            elif str(node).startswith("sw2_"):
+                slice_note = "成分股按申万二级节点拉取，量比来自腾讯行情。"
             elif str(node).startswith("sw") and truncated:
                 slice_note = "申万成分较多，这里最多展示前 800 只。量比来自腾讯行情。"
             elif str(node).startswith("sw"):
-                slice_note = "成分股按申万行业节点拉取，量比来自腾讯行情。"
+                slice_note = "成分股按申万一级节点拉取，量比来自腾讯行情。"
             elif truncated:
                 slice_note = "成分较多，这里最多展示前 400 只。"
             else:
@@ -1264,6 +1338,9 @@ def board_public(row: dict) -> dict:
         "pinyin": row.get("pinyin"),
         "initials": row.get("initials"),
         "source": row.get("source"),
+        "level": row.get("level"),
+        "parent_id": row.get("parent_id"),
+        "parent_name": row.get("parent_name"),
         "net": row.get("net"),
         "net_ratio": row.get("net_ratio"),
     }

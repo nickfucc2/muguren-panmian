@@ -11,7 +11,9 @@ from app.parsers import (
     parse_sina_industry_map,
     parse_sina_stock,
     parse_tencent_quotes,
+    shenwan_family,
     shenwan_level1_nodes,
+    shenwan_level2_children,
     summarize_shenwan_board,
 )
 from datetime import datetime
@@ -204,6 +206,60 @@ def test_shenwan_2021_level1_rejects_other_taxonomies():
         assert "申万2021" in str(exc)
     else:
         raise AssertionError("东财或新浪式名称不应通过申万校验")
+
+
+def _catalog_for_level2():
+    rows = []
+    for name in SHENWAN_2021_LEVEL1:
+        family = {
+            "电子": "270",
+            "传媒": "720",
+            "交通运输": "420",
+            "社会服务": "460",
+            "美容护理": "770",
+        }.get(name, "110")
+        rows.append({"id": f"sw1_{family}000", "name": name, "path": f"A股/申万一级/{name}"})
+    rows.extend([
+        {"id": "sw2_270100", "name": "半导体", "path": "A股/申万二级/半导体"},
+        {"id": "sw2_270600", "name": "电子化学品Ⅱ", "path": "A股/申万二级/电子化学品Ⅱ"},
+        {"id": "sw2_721000", "name": "电视广播Ⅱ", "path": "A股/申万二级/电视广播Ⅱ"},
+        {"id": "sw2_421100", "name": "航运港口", "path": "A股/申万二级/航运港口"},
+        {"id": "sw2_461000", "name": "教育", "path": "A股/申万二级/教育"},
+        {"id": "sw2_770100", "name": "个护用品", "path": "A股/申万二级/个护用品"},
+        {"id": "sw2_770200", "name": "化妆品", "path": "A股/申万二级/化妆品"},
+        {"id": "sw2_770300", "name": "医疗美容", "path": "A股/申万二级/医疗美容"},
+        {"id": "sw2_340500", "name": "白酒Ⅱ", "path": "A股/申万二级/白酒Ⅱ"},
+        {"id": "sw2_630500", "name": "光伏设备", "path": "A股/申万二级/光伏设备"},
+        {"id": "sw2_710300", "name": "IT服务Ⅱ", "path": "A股/申万二级/IT服务Ⅱ"},
+        {"id": "new_blhy", "name": "玻璃行业", "path": "A股/新浪行业/玻璃行业"},
+    ])
+    # 凑满二级数量门槛，其余用已有的 2021 特征名不会重复进集合。
+    seq = 0
+    while len([row for row in rows if str(row["id"]).startswith("sw2_")]) < 120:
+        seq += 1
+        rows.append({"id": f"sw2_110{seq:03d}", "name": "种植业", "path": "A股/申万二级/种植业"})
+    return rows
+
+
+def test_shenwan_level2_drilldown_follows_parent_code():
+    catalog = _catalog_for_level2()
+    assert shenwan_family("sw2_270100") == "270"
+    assert shenwan_family("sw2_721000") == "720"
+    assert shenwan_family("sw2_421100") == "420"
+    assert shenwan_family("sw2_461000") == "460"
+    electronics = {row["name"] for row in shenwan_level2_children(catalog, "sw1_270000")}
+    assert electronics == {"半导体", "电子化学品Ⅱ"}
+    media = {row["name"] for row in shenwan_level2_children(catalog, "sw1_720000")}
+    assert "电视广播Ⅱ" in media
+    assert "半导体" not in media
+    beauty = {row["name"] for row in shenwan_level2_children(catalog, "sw1_770000")}
+    assert beauty == {"个护用品", "化妆品", "医疗美容"}
+    try:
+        shenwan_level2_children(catalog, "sw1_999000")
+    except ValueError as exc:
+        assert "没有这个申万一级" in str(exc)
+    else:
+        raise AssertionError("不存在的一级不应返回别的行业")
 
 
 def test_shenwan_board_summary_uses_constituents():

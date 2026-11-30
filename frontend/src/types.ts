@@ -89,6 +89,9 @@ export interface Board {
   pinyin?: string
   initials?: string
   source?: string
+  level?: number | null
+  parent_id?: string | null
+  parent_name?: string | null
   net?: number | null
   net_ratio?: number | null
 }

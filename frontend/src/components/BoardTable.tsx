@@ -13,8 +13,12 @@ export function BoardTable({
   error,
   stale,
   source,
+  drillParent,
+  loading,
   onKind,
   onSelect,
+  onDrill,
+  onBack,
 }: {
   kind: "industry" | "concept"
   items: Board[]
@@ -22,8 +26,12 @@ export function BoardTable({
   error: string
   stale: boolean
   source: string
+  drillParent: string | null
+  loading: boolean
   onKind: (kind: "industry" | "concept") => void
   onSelect: (board: Board) => void
+  onDrill: (board: Board) => void
+  onBack: () => void
 }) {
   return (
     <section className="rounded-xl border border-line bg-panel">
@@ -40,10 +48,14 @@ export function BoardTable({
             </button>
           ))}
         </div>
-        <div className="text-[11px] text-muted">
-          {stale ? "沿用稍早快照 · " : ""}
-          {source || "板块"}
-          <span className="ml-2">行业榜是申万2021一级，涨跌家数按成分股统计</span>
+        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+          {drillParent && (
+            <button type="button" className="rounded-md bg-ink px-2 py-1 text-paper" onClick={onBack}>
+              返回申万一级
+            </button>
+          )}
+          <span>{stale ? "沿用稍早快照 · " : ""}{source || "板块"}</span>
+          <span>{drillParent ? `申万二级 · ${drillParent}` : "行业榜是申万2021一级，点「二级」看更细的行业"}</span>
         </div>
       </header>
       {error && <p className="px-3 py-4 text-sm text-up">{error}</p>}
@@ -65,7 +77,21 @@ export function BoardTable({
                   onClick={() => onSelect(item)}
                 >
                   <td className="px-2 py-1.5">
-                    <div>{item.name}</div>
+                    <div className="flex items-center gap-2">
+                      <span>{item.name}</span>
+                      {kind === "industry" && !drillParent && (
+                        <button
+                          type="button"
+                          className="rounded bg-ink px-1.5 py-0.5 text-[11px] text-gold"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            onDrill(item)
+                          }}
+                        >
+                          二级
+                        </button>
+                      )}
+                    </div>
                     <div className="text-[11px] text-muted">{item.count == null ? "" : `${item.count} 家`}</div>
                   </td>
                   <td className="num px-2 text-up">{cell(item.up)}</td>
@@ -85,7 +111,7 @@ export function BoardTable({
               ))}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={11} className="px-3 py-6 text-muted">板块列表还是空的</td>
+                  <td colSpan={11} className="px-3 py-6 text-muted">{loading ? "申万二级加载中" : "板块列表还是空的"}</td>
                 </tr>
               )}
             </tbody>

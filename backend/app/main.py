@@ -108,9 +108,9 @@ async def breadth(request: Request):
 
 
 @app.get("/api/boards")
-async def boards(request: Request, kind: str = Query("industry")):
+async def boards(request: Request, kind: str = Query("industry"), parent: str = Query("")):
     try:
-        data, stale = await get_boards(hub_of(request), kind)
+        data, stale = await get_boards(hub_of(request), kind, parent or None)
     except UpstreamError as exc:
         return fail(exc)
     payload = {**data, "items": [board_public(row) for row in data["items"]]}

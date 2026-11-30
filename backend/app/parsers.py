@@ -506,6 +506,20 @@ SHENWAN_2021_LEVEL1 = frozenset({
 
 SHENWAN_LEVEL1_SOURCE = "申万一级（2021）"
 SHENWAN_LEVEL1_NOTE = "申万一级成分涨幅简单平均"
+SHENWAN_LEVEL2_SOURCE = "申万二级（2021）"
+SHENWAN_LEVEL2_NOTE = "申万二级成分涨幅简单平均"
+
+# 申万代码前三位里，这三组二级不跟一级的前三位相同。
+_SW_FAMILY_PARENT = {"421": "420", "461": "460", "721": "720"}
+# 2021 版才有的二级名称。用来拒绝东财行业和新浪自有行业。
+SHENWAN_2021_LEVEL2_MARKERS = frozenset({
+    "电子化学品Ⅱ",
+    "化妆品",
+    "医疗美容",
+    "光伏设备",
+    "白酒Ⅱ",
+    "IT服务Ⅱ",
+})
 
 
 def is_shenwan_2021_level1(names: set[str]) -> bool:
@@ -527,7 +541,38 @@ def shenwan_level1_nodes(catalog_rows: list[dict]) -> list[dict]:
     return picked
 
 
-def summarize_shenwan_board(node: dict, stocks: list[dict]) -> dict:
+def shenwan_family(node_id: str) -> str | None:
+    matched = re.fullmatch(r"sw[123]_(\d{6})", node_id or "")
+    if not matched:
+        return None
+    family = matched.group(1)[:3]
+    return _SW_FAMILY_PARENT.get(family, family)
+
+
+def shenwan_level2_children(catalog_rows: list[dict], parent_id: str) -> list[dict]:
+    parent_family = shenwan_family(parent_id)
+    if not str(parent_id).startswith("sw1_") or parent_family is None:
+        raise ValueError("不是申万一级编号")
+    parent = next((
+        row for row in catalog_rows
+        if row.get("id") == parent_id and "申万一级" in str(row.get("path") or "")
+    ), None)
+    if parent is None:
+        raise ValueError("没有这个申万一级")
+    level2 = [
+        row for row in catalog_rows
+        if str(row.get("id") or "").startswith("sw2_") and "申万二级" in str(row.get("path") or "")
+    ]
+    names = {str(row.get("name") or "") for row in level2}
+    if len(level2) < 120 or not SHENWAN_2021_LEVEL2_MARKERS <= names or names & {"玻璃行业", "次新股", "江苏板块"}:
+        raise ValueError("板块目录不是申万2021二级")
+    children = [row for row in level2 if shenwan_family(str(row.get("id") or "")) == parent_family]
+    if not children:
+        raise ValueError("这个申万一级下面没有申万二级")
+    return children
+
+
+def summarize_shenwan_board(node: dict, stocks: list[dict], level: int = 1) -> dict:
     pcts = [stock["pct"] for stock in stocks if stock.get("pct") is not None]
     average = sum(pcts) / len(pcts) if pcts else None
     leader = None
@@ -555,9 +600,10 @@ def summarize_shenwan_board(node: dict, stocks: list[dict]) -> dict:
         "vs_open": median(opens),
         "pinyin": node.get("pinyin") or "",
         "initials": node.get("initials") or "",
-        "source": SHENWAN_LEVEL1_SOURCE,
-        "standard": "申万2021一级",
-        "stat_note": SHENWAN_LEVEL1_NOTE,
+        "source": SHENWAN_LEVEL2_SOURCE if level == 2 else SHENWAN_LEVEL1_SOURCE,
+        "standard": "申万2021二级" if level == 2 else "申万2021一级",
+        "stat_note": SHENWAN_LEVEL2_NOTE if level == 2 else SHENWAN_LEVEL1_NOTE,
+        "level": 2 if level == 2 else 1,
     }
 
 
