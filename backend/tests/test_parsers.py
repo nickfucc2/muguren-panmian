@@ -1,13 +1,18 @@
 from app.clock import session_info
 from app.parsers import (
+    SHENWAN_2021_LEVEL1,
     board_text,
+    is_shenwan_2021_level1,
     market_of,
+    node_kind,
     parse_fenbu,
     parse_flow_rows,
     parse_limit_pool,
     parse_sina_industry_map,
     parse_sina_stock,
     parse_tencent_quotes,
+    shenwan_level1_nodes,
+    summarize_shenwan_board,
 )
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -172,6 +177,52 @@ def test_quote_date_accepts_slash_form():
     from app.parsers import quote_date
 
     assert quote_date("2026/11/30 18:31:11") == "2026-11-30"
+
+
+def test_shenwan_2021_level1_rejects_other_taxonomies():
+    assert is_shenwan_2021_level1(set(SHENWAN_2021_LEVEL1))
+    assert not is_shenwan_2021_level1(set(SHENWAN_2021_LEVEL1) | {"玻璃行业"})
+    assert not is_shenwan_2021_level1({"江苏板块", "广东板块"})
+    assert node_kind("sw1_110000") == "industry"
+    assert node_kind("sw2_270100") == "industry"
+    assert node_kind("new_blhy") is None
+    rows = [
+        {"id": "sw1_110000", "name": "农林牧渔", "path": "A股/申万一级/农林牧渔"},
+        {"id": "sw2_270100", "name": "半导体", "path": "A股/申万二级/半导体"},
+        {"id": "new_blhy", "name": "玻璃行业", "path": "A股/新浪行业/玻璃行业"},
+    ]
+    for name in sorted(SHENWAN_2021_LEVEL1):
+        if name == "农林牧渔":
+            continue
+        rows.append({"id": f"sw1_{name}", "name": name, "path": f"A股/申万一级/{name}"})
+    picked = shenwan_level1_nodes(rows)
+    assert {row["name"] for row in picked} == set(SHENWAN_2021_LEVEL1)
+    assert all(row["id"].startswith("sw1_") for row in picked)
+    try:
+        shenwan_level1_nodes([{"id": "sw1_x", "name": "玻璃行业", "path": "A股/申万一级/玻璃行业"}])
+    except ValueError as exc:
+        assert "申万2021" in str(exc)
+    else:
+        raise AssertionError("东财或新浪式名称不应通过申万校验")
+
+
+def test_shenwan_board_summary_uses_constituents():
+    board = summarize_shenwan_board(
+        {"id": "sw1_270000", "name": "电子", "pinyin": "dianzi", "initials": "dz"},
+        [
+            {"code": "600000", "name": "甲", "pct": 10, "amount": 100, "vs_open": 1},
+            {"code": "600001", "name": "乙", "pct": -2, "amount": 50, "vs_open": -1},
+            {"code": "600002", "name": "丙", "pct": 0, "amount": None, "vs_open": None},
+        ],
+    )
+    assert board["source"] == "申万一级（2021）"
+    assert board["standard"] == "申万2021一级"
+    assert board["count"] == 3
+    assert board["up"] == 1 and board["down"] == 1 and board["flat"] == 1
+    assert abs(board["pct"] - (8 / 3)) < 1e-9
+    assert board["leader_code"] == "600000"
+    assert board["leader_name"] == "甲"
+    assert board["amount"] == 150
 
 
 def test_market_buckets():

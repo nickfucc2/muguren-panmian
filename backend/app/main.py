@@ -221,7 +221,7 @@ async def search_api(request: Request, q: str = Query("")):
         data = await search(hub_of(request), q)
     except UpstreamError as exc:
         return fail(exc)
-    return ok(data, source="新浪板块目录 + 东方财富搜索")
+    return ok(data, source="申万/概念目录 + 东方财富搜索")
 
 
 def frontend_dist() -> Path:

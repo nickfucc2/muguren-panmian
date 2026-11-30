@@ -184,7 +184,7 @@ export function SidePanel({
           <div>
             <div className="flex gap-1 px-3 py-2 text-[12px]">
               {([
-                ["industry", "行业"],
+                ["industry", "申万"],
                 ["concept", "概念"],
                 ["stock", "个股"],
               ] as const).map(([id, label]) => (
@@ -247,7 +247,7 @@ export function SidePanel({
                 <p>{recap.text}</p>
                 <ul className="text-[13px] text-muted">
                   {(recap.industries || []).map((item) => (
-                    <li key={item.name}>行业 {item.name} <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span> {item.leader_name ? `· ${item.leader_name}` : ""}</li>
+                    <li key={item.name}>申万一级 {item.name} <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span> {item.leader_name ? `· ${item.leader_name}` : ""}</li>
                   ))}
                   {(recap.concepts || []).map((item) => (
                     <li key={item.name}>概念 {item.name} <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span></li>

@@ -56,7 +56,17 @@ export function TopBar({
                   >
                     <span>{hit.name}</span>
                     <span className="num text-[11px] text-muted">
-                      {hit.type === "stock" ? hit.code : hit.kind === "industry" ? "行业" : "概念"}
+                      {hit.type === "stock"
+                        ? hit.code
+                        : hit.path?.includes("申万一级")
+                          ? "申万一级"
+                          : hit.path?.includes("申万二级")
+                            ? "申万二级"
+                            : hit.path?.includes("申万三级")
+                              ? "申万三级"
+                              : hit.kind === "industry"
+                                ? "申万"
+                                : "概念"}
                     </span>
                   </button>
                 </li>
@@ -72,7 +82,7 @@ export function TopBar({
           <span className="num">行情 {clock(quoteTime)}</span>
           {quoteDate && <span className="num">{quoteDate}</span>}
           <span>{busy ? "更新中" : stale ? "沿用稍早快照" : active ? `约 ${poll} 秒刷新` : "收盘快照"}</span>
-          <span>腾讯指数 · 东财外围/涨停 · 新浪板块</span>
+          <span>腾讯指数 · 东财外围/涨停 · 申万行业</span>
         </div>
       </div>
     </header>

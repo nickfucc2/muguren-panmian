@@ -469,8 +469,100 @@ def walk_nodes(node, path: list[str] | None = None):
             yield from walk_nodes(child, path)
 
 
+# 申万2021一级行业的官方名称。用来核对目录，避免把东财行业或新浪行业当成申万。
+SHENWAN_2021_LEVEL1 = frozenset({
+    "农林牧渔",
+    "基础化工",
+    "钢铁",
+    "有色金属",
+    "电子",
+    "家用电器",
+    "食品饮料",
+    "纺织服饰",
+    "轻工制造",
+    "医药生物",
+    "公用事业",
+    "交通运输",
+    "房地产",
+    "商贸零售",
+    "社会服务",
+    "综合",
+    "建筑材料",
+    "建筑装饰",
+    "电力设备",
+    "国防军工",
+    "计算机",
+    "传媒",
+    "通信",
+    "银行",
+    "非银金融",
+    "汽车",
+    "机械设备",
+    "煤炭",
+    "石油石化",
+    "环保",
+    "美容护理",
+})
+
+SHENWAN_LEVEL1_SOURCE = "申万一级（2021）"
+SHENWAN_LEVEL1_NOTE = "申万一级成分涨幅简单平均"
+
+
+def is_shenwan_2021_level1(names: set[str]) -> bool:
+    if not names or names - SHENWAN_2021_LEVEL1:
+        return False
+    return len(names & SHENWAN_2021_LEVEL1) >= 28
+
+
+def shenwan_level1_nodes(catalog_rows: list[dict]) -> list[dict]:
+    picked = []
+    for row in catalog_rows:
+        node_id = str(row.get("id") or "")
+        path = str(row.get("path") or "")
+        if node_id.startswith("sw1_") and "申万一级" in path:
+            picked.append(row)
+    names = {str(row.get("name") or "") for row in picked}
+    if not is_shenwan_2021_level1(names):
+        raise ValueError("板块目录不是申万2021一级")
+    return picked
+
+
+def summarize_shenwan_board(node: dict, stocks: list[dict]) -> dict:
+    pcts = [stock["pct"] for stock in stocks if stock.get("pct") is not None]
+    average = sum(pcts) / len(pcts) if pcts else None
+    leader = None
+    for stock in stocks:
+        if stock.get("pct") is None:
+            continue
+        if leader is None or stock["pct"] > leader["pct"]:
+            leader = stock
+    moves = summarize_moves([stock.get("pct") for stock in stocks])
+    opens = [stock["vs_open"] for stock in stocks if stock.get("vs_open") is not None]
+    amounts = [stock["amount"] for stock in stocks if stock.get("amount") is not None]
+    return {
+        "id": node.get("id"),
+        "name": node.get("name") or "",
+        "kind": "industry",
+        "count": len(stocks),
+        "pct": average,
+        "amount": sum(amounts) if amounts else None,
+        "leader_code": None if leader is None else leader.get("code"),
+        "leader_name": None if leader is None else leader.get("name"),
+        "leader_pct": None if leader is None else leader.get("pct"),
+        "up": moves["up"],
+        "down": moves["down"],
+        "flat": moves["flat"],
+        "vs_open": median(opens),
+        "pinyin": node.get("pinyin") or "",
+        "initials": node.get("initials") or "",
+        "source": SHENWAN_LEVEL1_SOURCE,
+        "standard": "申万2021一级",
+        "stat_note": SHENWAN_LEVEL1_NOTE,
+    }
+
+
 def node_kind(node_id: str) -> str | None:
-    if node_id.startswith(("new_", "sw1_", "sw2_", "sw3_", "hangye_")):
+    if node_id.startswith(("sw1_", "sw2_", "sw3_")):
         return "industry"
     if node_id.startswith(("gn_", "chgn_")):
         return "concept"

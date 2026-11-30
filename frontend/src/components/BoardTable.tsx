@@ -36,14 +36,14 @@ export function BoardTable({
               className={`rounded-md px-3 py-1 ${kind === item ? "bg-panel-2 text-paper" : "text-muted"}`}
               onClick={() => onKind(item)}
             >
-              {item === "industry" ? "行业" : "概念"}
+              {item === "industry" ? "申万一级" : "概念"}
             </button>
           ))}
         </div>
         <div className="text-[11px] text-muted">
           {stale ? "沿用稍早快照 · " : ""}
           {source || "板块"}
-          <span className="ml-2">点一行后才统计涨跌家数和涨停个数，没点开的行是「—」</span>
+          <span className="ml-2">行业榜是申万2021一级，涨跌家数按成分股统计</span>
         </div>
       </header>
       {error && <p className="px-3 py-4 text-sm text-up">{error}</p>}

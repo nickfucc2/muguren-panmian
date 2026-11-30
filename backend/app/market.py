@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import time
 from urllib.parse import urlencode
 
 import httpx
@@ -26,12 +27,14 @@ from app.parsers import (
     parse_limit_pool,
     parse_minute,
     parse_node_catalog,
-    parse_sina_industry_map,
     parse_sina_stock,
     parse_suggest,
     parse_tencent_quotes,
     pinyin_keys,
+    SHENWAN_LEVEL1_SOURCE,
+    shenwan_level1_nodes,
     summarize_moves,
+    summarize_shenwan_board,
     tencent_symbol,
 )
 from app.score import AdaptInput, compute_adapt
@@ -75,6 +78,7 @@ class Hub:
         self.tape = Tape()
         self.em_host: str | None = None
         self.board_meta: dict[str, dict] = {}
+        self.sw_members: dict[str, tuple[float, list, bool]] = {}
 
     async def aclose(self) -> None:
         await self.http.aclose()
@@ -177,6 +181,7 @@ def _remember_board(hub: Hub, row: dict) -> None:
         "name": row.get("name") or "",
         "source": row.get("source") or "",
         "kind": row.get("kind"),
+        "note": row.get("stat_note") or "",
     }
 
 
@@ -412,6 +417,71 @@ async def _flow_pages(hub: Hub, fenlei: str) -> list[dict]:
     return rows
 
 
+async def _sw_members(hub: Hub, node_id: str) -> tuple[list[dict], bool]:
+    cached = hub.sw_members.get(node_id)
+    if cached and time.monotonic() - cached[0] < 150:
+        return cached[1], cached[2]
+    last: Exception | None = None
+    for _attempt in range(2):
+        try:
+            rows, truncated = await _sina_stocks(hub, node_id, 8, 100, "symbol")
+            hub.sw_members[node_id] = (time.monotonic(), rows, truncated)
+            return rows, truncated
+        except UpstreamError as exc:
+            last = exc
+    raise last or UpstreamError(SHENWAN_LEVEL1_SOURCE, "申万成分股暂时没有返回")
+
+
+async def _shenwan_industry_rows(hub: Hub) -> list[dict]:
+    """申万2021一级。成分来自新浪行情里标明申万一级的节点，不用东财行业，也不退回新浪行业。"""
+    last: Exception | None = None
+    catalog = None
+    for _attempt in range(2):
+        try:
+            catalog = await _catalog(hub)
+            break
+        except UpstreamError as exc:
+            last = exc
+    if catalog is None:
+        raise last or UpstreamError(SHENWAN_LEVEL1_SOURCE, "申万行业目录暂时没有返回")
+    try:
+        nodes = shenwan_level1_nodes(catalog)
+    except ValueError as exc:
+        raise UpstreamError(SHENWAN_LEVEL1_SOURCE, "拿到的行业目录不是申万2021一级") from exc
+
+    semaphore = asyncio.Semaphore(4)
+
+    async def load(node: dict):
+        async with semaphore:
+            try:
+                stocks, _truncated = await _sw_members(hub, node["id"])
+            except UpstreamError:
+                return None
+            if not stocks:
+                return None
+            return summarize_shenwan_board(node, stocks)
+
+    loaded = await asyncio.gather(*(load(node) for node in nodes))
+    rows = [row for row in loaded if row and row.get("pct") is not None]
+    if len(rows) < 24:
+        raise UpstreamError(SHENWAN_LEVEL1_SOURCE, "申万一级成分行情不完整")
+    try:
+        pools = await get_pools(hub)
+    except UpstreamError:
+        pools = None
+    if pools:
+        zt = {item["code"] for item in pools["zt"]["rows"]}
+        zb = {item["code"] for item in pools["zb"]["rows"]}
+        dt = {item["code"] for item in pools["dt"]["rows"]}
+        for row in rows:
+            cached = hub.sw_members.get(row["id"])
+            codes = {stock["code"] for stock in (cached[1] if cached else [])}
+            row["limit_up"] = len(codes & zt)
+            row["broken"] = len(codes & zb)
+            row["limit_down"] = len(codes & dt)
+    return rows
+
+
 async def get_boards(hub: Hub, kind: str) -> tuple[dict, bool]:
     info = session_info()
     if kind not in {"industry", "concept"}:
@@ -419,12 +489,8 @@ async def get_boards(hub: Hub, kind: str) -> tuple[dict, bool]:
 
     async def factory():
         if kind == "industry":
-            text = await _request(hub, "https://money.finance.sina.com.cn/q/view/newSinaHy.php", None, 8, "新浪行业")
-            try:
-                rows = parse_sina_industry_map(text)
-            except ValueError as exc:
-                raise UpstreamError("新浪行业", str(exc)) from exc
-            source = "新浪行业"
+            rows = await _shenwan_industry_rows(hub)
+            source = SHENWAN_LEVEL1_SOURCE
         else:
             raw = await _flow_pages(hub, "1")
             rows = []
@@ -451,7 +517,13 @@ async def get_boards(hub: Hub, kind: str) -> tuple[dict, bool]:
         cleaned.sort(key=lambda item: item["pct"], reverse=True)
         return {"kind": kind, "source": source, "items": cleaned}
 
-    return await hub.store.fetch(f"boards-{kind}", ttl_for("boards", info), factory, stale=1200)
+    if kind == "industry":
+        ttl = 90 if info["active"] else 300
+        stale = 1800
+    else:
+        ttl = ttl_for("boards", info)
+        stale = 1200
+    return await hub.store.fetch(f"boards-{kind}", ttl, factory, stale=stale, fail_cooldown=20)
 
 
 async def _sina_stocks(hub: Hub, node: str, pages: int, num: int, sort: str) -> tuple[list[dict], bool]:
@@ -672,10 +744,16 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 await get_boards(hub, "industry")
                 if node not in hub.board_meta:
                     await get_boards(hub, "concept")
-            pages = 1 if scope == "market" else 4
+            pages = 1 if scope == "market" else (8 if str(node).startswith("sw") else 4)
             num = 100
-            sort = "changepercent"
-            rows, truncated = await _sina_stocks(hub, node, pages, num, sort)
+            sort = "symbol" if str(node).startswith("sw") else "changepercent"
+            cached = hub.sw_members.get(node or "")
+            if cached and time.monotonic() - cached[0] < 150:
+                rows, truncated = cached[1], cached[2]
+            else:
+                rows, truncated = await _sina_stocks(hub, node, pages, num, sort)
+                if str(node).startswith("sw"):
+                    hub.sw_members[node] = (time.monotonic(), rows, truncated)
             try:
                 await _enrich_tencent(hub, rows)
             except UpstreamError:
@@ -684,7 +762,7 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
             pcts = [row["pct"] for row in rows if row.get("pct") is not None]
             if meta and meta.get("pct") is not None and scope == "board":
                 industry_pct = meta["pct"]
-                industry_note = "板块公布均涨幅"
+                industry_note = meta.get("note") or "板块公布均涨幅"
                 leader = meta.get("leader_code") or None
                 board_name = meta.get("name") or node
             elif scope == "board" and pcts:
@@ -700,10 +778,14 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 board_name = (meta or {}).get("name") or ("沪深A股涨幅前排" if node == "hs_a" else node)
             if scope == "market":
                 slice_note = "只取该市场涨幅排序的前 100 只，不是全市场逐只打分。相对行业强度不计。"
+            elif str(node).startswith("sw") and truncated:
+                slice_note = "申万成分较多，这里最多展示前 800 只。量比来自腾讯行情。"
+            elif str(node).startswith("sw"):
+                slice_note = "成分股按申万行业节点拉取，量比来自腾讯行情。"
             elif truncated:
                 slice_note = "成分较多，这里最多展示前 400 只。"
             else:
-                slice_note = "成分股来自新浪行情，量比来自腾讯行情。"
+                slice_note = "成分股来自公开行情，量比来自腾讯行情。"
         pools = None
         try:
             pools = await get_pools(hub)
@@ -852,6 +934,14 @@ async def get_flow(hub: Hub, kind: str) -> tuple[dict, bool]:
         raise UpstreamError("参数", "资金类型不正确")
 
     async def factory():
+        if kind == "industry":
+            boards, _stale = await get_boards(hub, "industry")
+            return {
+                "kind": kind,
+                "source": boards.get("source") or SHENWAN_LEVEL1_SOURCE,
+                "items": boards["items"],
+                "note": "这是申万2021一级。公开资金净额没有按申万分类，净额留空，排序用成分涨幅。",
+            }
         if kind == "stock":
             try:
                 payload = await _em_json(
@@ -1056,7 +1146,7 @@ async def get_recap(hub: Hub) -> tuple[dict, bool]:
         top_ind = [item for item in industry["items"][:3] if item.get("pct") is not None]
         if top_ind:
             text = "、".join(f"{item['name']} {item['pct']:+.2f}%" for item in top_ind)
-            lines.append(f"行业涨幅居前：{text}。")
+            lines.append(f"申万一级涨幅居前：{text}。")
         top_con = [item for item in concept["items"][:3] if item.get("pct") is not None]
         if top_con:
             text = "、".join(f"{item['name']} {item['pct']:+.2f}%" for item in top_con)
@@ -1085,17 +1175,26 @@ async def get_recap(hub: Hub) -> tuple[dict, bool]:
 
 async def _catalog(hub: Hub) -> list[dict]:
     async def factory():
-        payload = await _json(
-            hub,
-            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodes",
-            None,
-            12,
-            "新浪板块目录",
-        )
+        last: Exception | None = None
+        payload = None
+        for _attempt in range(2):
+            try:
+                payload = await _json(
+                    hub,
+                    "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodes",
+                    None,
+                    12,
+                    "申万板块目录",
+                )
+                break
+            except UpstreamError as exc:
+                last = exc
+        if payload is None:
+            raise last or UpstreamError("申万板块目录", "申万行业目录暂时没有返回")
         try:
             return parse_node_catalog(payload)
         except ValueError as exc:
-            raise UpstreamError("新浪板块目录", str(exc)) from exc
+            raise UpstreamError("申万板块目录", str(exc)) from exc
 
     data, _stale = await hub.store.fetch("catalog", 3600, factory, stale=86400)
     return data
