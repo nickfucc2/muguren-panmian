@@ -100,7 +100,8 @@ export function SidePanel({
   const [recap, setRecap] = useState<Recap | null>(null)
   const [poolTab, setPoolTab] = useState<"zt" | "zb" | "dt">("zt")
   const [poolGrouped, setPoolGrouped] = useState(true)
-  const [openGroup, setOpenGroup] = useState<string | null>(null)
+  // 按分类默认全部展开；点分类名只收起/再展开这一组。
+  const [collapsedGroups, setCollapsedGroups] = useState<string[]>([])
   const [ladderScope, setLadderScope] = useState<"market" | "board">("market")
   const [boardLadder, setBoardLadder] = useState<BoardLadder | null>(null)
   const [boardLadderError, setBoardLadderError] = useState("")
@@ -252,7 +253,7 @@ export function SidePanel({
                 ["zb", `炸板 ${limits?.zb_total ?? "—"}`],
                 ["dt", `跌停 ${limits?.dt_total ?? "—"}`],
               ] as const).map(([id, label]) => (
-                <button key={id} type="button" className={`rounded px-2 py-0.5 ${poolTab === id ? "bg-ink text-paper" : "text-muted"}`} onClick={() => { setPoolTab(id); setOpenGroup(null) }}>
+                <button key={id} type="button" className={`rounded px-2 py-0.5 ${poolTab === id ? "bg-ink text-paper" : "text-muted"}`} onClick={() => { setPoolTab(id); setCollapsedGroups([]) }}>
                   {label}
                 </button>
               ))}
@@ -265,7 +266,10 @@ export function SidePanel({
                     key={label}
                     type="button"
                     className={`rounded px-2 py-0.5 ${poolGrouped === grouped ? "bg-ink text-paper" : "bg-panel-2/50 text-muted/70"}`}
-                    onClick={() => setPoolGrouped(grouped)}
+                    onClick={() => {
+                      setPoolGrouped(grouped)
+                      if (grouped) setCollapsedGroups([])
+                    }}
                   >
                     {label}
                   </button>
@@ -276,17 +280,22 @@ export function SidePanel({
             {(pool || []).length === 0 && <p className="px-3 py-4 text-sm text-muted">{limits ? "这一池今天没有股票" : "加载中"}</p>}
             {poolGrouped ? (
               <ul>
-                {industryGroups.map(([name, rows]) => (
+                {industryGroups.map(([name, rows]) => {
+                  const collapsed = collapsedGroups.includes(name)
+                  return (
                   <li key={name} className="border-t border-line/70">
                     <button
                       type="button"
                       className="flex w-full items-center gap-2 px-2 py-1 text-left text-[12px] hover:bg-panel-2"
-                      onClick={() => setOpenGroup((current) => current === name ? null : name)}
+                      title={collapsed ? "展开这一组" : "收起这一组"}
+                      onClick={() => setCollapsedGroups((current) => (
+                        current.includes(name) ? current.filter((item) => item !== name) : [...current, name]
+                      ))}
                     >
                       <span className="min-w-0 flex-1 truncate">{name}</span>
                       <span className="num text-gold">{rows.length}家</span>
                     </button>
-                    {openGroup === name && (
+                    {!collapsed && (
                       <ul className="bg-ink/40">
                         {rows.map((row) => (
                           <li key={row.code}>
@@ -300,7 +309,8 @@ export function SidePanel({
                       </ul>
                     )}
                   </li>
-                ))}
+                  )
+                })}
               </ul>
             ) : (
               <ul>
