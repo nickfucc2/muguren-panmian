@@ -19,6 +19,8 @@ from app.parsers import (
     shenwan_level2_children,
     shenwan_level3_nodes,
     summarize_shenwan_board,
+    parse_ths_concept_stocks,
+    parse_ths_gn_section,
 )
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -264,6 +266,35 @@ def test_shenwan_level2_drilldown_follows_parent_code():
         assert "没有这个申万一级" in str(exc)
     else:
         raise AssertionError("不存在的一级不应返回别的行业")
+
+
+def test_ths_concept_section_and_stocks():
+    payload = {
+        "4": {"platecode": "885343", "platename": "稀土永磁", "cid": "300382", "199112": 4.64},
+        "9": {"platecode": "885376", "platename": "苹果概念", "cid": "300309", "199112": -1.44},
+    }
+    for index in range(40):
+        payload[f"n{index}"] = {
+            "platecode": f"88{index:04d}",
+            "platename": f"概念{index}",
+            "cid": str(200000 + index),
+            "199112": 0.1,
+        }
+    section = "<input id='gnSection' value='" + __import__("json").dumps(payload, ensure_ascii=False) + "'>"
+    rows = parse_ths_gn_section(section)
+    assert node_kind("ths_300382") == "concept"
+    assert any(row["id"] == "ths_300382" and row["name"] == "稀土永磁" and row["pct"] == 4.64 for row in rows)
+    table = """
+    <table><tbody>
+    <tr><td>1</td><td><a>000831</a></td><td><a>中国稀土</a></td></tr>
+    <tr><td>2</td><td><a>600111</a></td><td><a>北方稀土</a></td></tr>
+    </tbody></table>
+    <div class="m-pager"><a page="1"></a><a page="3"></a><span>1/3</span></div>
+    """
+    stocks, pages = parse_ths_concept_stocks(table)
+    assert pages == 3
+    assert [row["code"] for row in stocks] == ["000831", "600111"]
+    assert stocks[0]["name"] == "中国稀土"
 
 
 def test_shenwan_level3_requires_the_2021_catalog():

@@ -54,12 +54,12 @@ export function BoardTable({
               返回申万一级
             </button>
           )}
-          <span>{stale ? "沿用稍早快照 · " : ""}{source || (kind === "concept" ? "新浪概念" : "申万")}</span>
+          <span>{stale ? "沿用稍早快照 · " : ""}{source || (kind === "concept" ? "同花顺概念" : "申万")}</span>
           <span>
             {drillParent
               ? `申万二级 · ${drillParent}`
               : kind === "concept"
-                ? "概念按成分涨幅简单平均"
+                ? "概念涨跌幅来自同花顺概念指数"
                 : "行业榜是申万2021一级，点「二级」看更细的行业"}
           </span>
         </div>

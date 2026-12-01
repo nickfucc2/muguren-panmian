@@ -663,9 +663,87 @@ def expand_truncated_sw2(label: str, official_names: set[str]) -> str:
 def node_kind(node_id: str) -> str | None:
     if node_id.startswith(("sw1_", "sw2_", "sw3_")):
         return "industry"
-    if node_id.startswith(("gn_", "chgn_")):
+    if node_id.startswith(("ths_", "gn_", "chgn_")):
         return "concept"
     return None
+
+
+def parse_ths_gn_section(html: str) -> list[dict]:
+    """同花顺概念榜隐藏字段 gnSection：cid、指数涨幅、指数代码。"""
+    match = re.search(r"id=['\"]gnSection['\"]\s+value='(\{.*?\})'", html, re.S)
+    if not match:
+        raise ValueError("同花顺概念表里没有 gnSection")
+    payload = json.loads(match.group(1))
+    if not isinstance(payload, dict):
+        raise ValueError("同花顺概念表格式异常")
+    rows = []
+    seen = set()
+    for item in payload.values():
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("cid") or "").strip()
+        name = str(item.get("platename") or "").strip()
+        if not cid.isdigit() or not name or cid in seen:
+            continue
+        seen.add(cid)
+        full, initials = pinyin_keys(name)
+        rows.append({
+            "id": f"ths_{cid}",
+            "cid": cid,
+            "platecode": str(item.get("platecode") or "").strip(),
+            "name": name,
+            "kind": "concept",
+            "pct": fnum(item.get("199112")),
+            "pinyin": full,
+            "initials": initials,
+            "source": "同花顺概念",
+            "standard": "同花顺概念",
+            "stat_note": "同花顺概念指数涨幅",
+            "level": None,
+        })
+    if len(rows) < 40:
+        raise ValueError("同花顺概念目录不完整")
+    return rows
+
+
+def parse_ths_concept_stocks(html: str) -> tuple[list[dict], int]:
+    """同花顺概念成分股分页表。返回 (成分, 总页数)。"""
+    rows = []
+    seen = set()
+    for code, name in re.findall(
+        r"<tr>\s*<td[^>]*>\d+</td>\s*<td[^>]*>\s*<a[^>]*>(\d{6})</a>\s*</td>\s*<td[^>]*>\s*<a[^>]*>([^<]+)</a>",
+        html,
+        re.I,
+    ):
+        if code in seen:
+            continue
+        seen.add(code)
+        rows.append({
+            "code": code,
+            "name": name.strip(),
+            "symbol": "",
+            "price": None,
+            "pct": None,
+            "change": None,
+            "open": None,
+            "high": None,
+            "low": None,
+            "prev_close": None,
+            "amount": None,
+            "turnover": None,
+            "float_mv": None,
+            "total_mv": None,
+            "amplitude": None,
+            "vs_open": None,
+            "volume_ratio": None,
+            "time": "",
+            "market": market_of(code),
+            "st": is_st_name(name),
+        })
+    pages = [int(value) for value in re.findall(r'page="(\d+)"', html)]
+    info = re.search(r"(\d+)\s*/\s*(\d+)", html)
+    total_pages = int(info.group(2)) if info else (max(pages) if pages else 1)
+    return rows, max(1, total_pages)
 
 
 def parse_node_catalog(payload) -> list[dict]:

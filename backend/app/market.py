@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import time
+from pathlib import Path
 from urllib.parse import urlencode
 
 import httpx
@@ -32,6 +33,8 @@ from app.parsers import (
     parse_sina_stock,
     parse_suggest,
     parse_tencent_quotes,
+    parse_ths_concept_stocks,
+    parse_ths_gn_section,
     pinyin_keys,
     SHENWAN_LEVEL1_SOURCE,
     SHENWAN_LEVEL2_SOURCE,
@@ -72,6 +75,9 @@ USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 )
+THS_HEXIN_JS = Path(__file__).resolve().parent / "ths_hexin_v.js"
+THS_CONCEPT_SOURCE = "同花顺概念"
+THS_CONCEPT_NOTE = "同花顺概念指数涨幅"
 
 
 class Hub:
@@ -91,6 +97,8 @@ class Hub:
         self.sw3_family_at: dict[str, float] = {}
         self.sw3_tasks: dict[str, asyncio.Task] = {}
         self.ths_history: dict[str, tuple[float, list, list]] = {}
+        self.ths_hexin: tuple[float, str] | None = None
+        self.ths_concepts: list[dict] = []
 
     async def aclose(self) -> None:
         await self.http.aclose()
@@ -550,60 +558,115 @@ async def _shenwan_level2_rows(hub: Hub, parent_id: str) -> list[dict]:
     return rows
 
 
+async def _ths_hexin_v(hub: Hub) -> str:
+    """同花顺 ajax 需要 hexin-v。按服务器时间现算，缓存约 90 秒。"""
+    cached = hub.ths_hexin
+    if cached and time.monotonic() - cached[0] < 90 and cached[1]:
+        return cached[1]
+    try:
+        time_js = await _request(hub, "https://s.thsi.cn/js/chameleon/time.1.js", None, 8, "同花顺")
+        matched = re.search(r"TOKEN_SERVER_TIME\s*=\s*([\d.]+)", time_js)
+        server_time = int(float(matched.group(1))) if matched else int(time.time())
+    except UpstreamError:
+        server_time = int(time.time())
+    opts = json.dumps({"serverTime": server_time, "userAgent": USER_AGENT})
+    script = (
+        "const { buildFingerprint, encodeHexinV } = require(process.argv[1]);"
+        "process.stdout.write(encodeHexinV(buildFingerprint(JSON.parse(process.argv[2]))));"
+    )
+    proc = await asyncio.create_subprocess_exec(
+        "node",
+        "-e",
+        script,
+        str(THS_HEXIN_JS),
+        opts,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await proc.communicate()
+    token = (stdout or b"").decode().strip()
+    if proc.returncode != 0 or not token:
+        detail = (stderr or b"").decode().strip() or "没有算出 hexin-v"
+        raise UpstreamError("同花顺", detail)
+    hub.ths_hexin = (time.monotonic(), token)
+    return token
+
+
+async def _ths_ajax(hub: Hub, url: str, referer: str) -> str:
+    token = await _ths_hexin_v(hub)
+    headers = {
+        **hub.http.headers,
+        "Referer": referer,
+        "X-Requested-With": "XMLHttpRequest",
+        "hexin-v": token,
+        "Cookie": f"v={token}",
+        "Accept": "text/html, */*; q=0.01",
+    }
+    try:
+        response = await hub.http.get(url, headers=headers, timeout=12.0)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise UpstreamError("同花顺概念", "概念接口暂时不可用") from exc
+    return _decode(response.content, "gbk")
+
+
+async def _ths_concept_members(hub: Hub, cid: str, max_pages: int = 8) -> tuple[list[dict], bool]:
+    """同花顺概念成分。每页约 10 只，默认最多 8 页。"""
+    node = f"ths_{cid}"
+    cached = hub.sw_members.get(node)
+    if cached and time.monotonic() - cached[0] < 150:
+        return cached[1], cached[2]
+    first = await _ths_ajax(
+        hub,
+        f"https://q.10jqka.com.cn/gn/detail/field/199112/order/desc/page/1/ajax/1/code/{cid}/",
+        f"https://q.10jqka.com.cn/gn/detail/code/{cid}/",
+    )
+    page_rows, total_pages = parse_ths_concept_stocks(first)
+    rows = list(page_rows)
+    pages = min(total_pages, max_pages)
+    if pages > 1:
+        semaphore = asyncio.Semaphore(4)
+
+        async def load(page: int):
+            async with semaphore:
+                html = await _ths_ajax(
+                    hub,
+                    f"https://q.10jqka.com.cn/gn/detail/field/199112/order/desc/page/{page}/ajax/1/code/{cid}/",
+                    f"https://q.10jqka.com.cn/gn/detail/code/{cid}/",
+                )
+                more, _total = parse_ths_concept_stocks(html)
+                return more
+
+        extras = await asyncio.gather(*(load(page) for page in range(2, pages + 1)))
+        seen = {row["code"] for row in rows}
+        for batch in extras:
+            for row in batch:
+                if row["code"] in seen:
+                    continue
+                seen.add(row["code"])
+                rows.append(row)
+    truncated = total_pages > max_pages
+    hub.sw_members[node] = (time.monotonic(), rows, truncated)
+    return rows, truncated
+
+
 async def _concept_rows(hub: Hub) -> list[dict]:
-    """新浪概念。均涨幅、涨跌家数都按成分股计算，不用资金流里的另一套平均数。"""
-    catalog = await _load_catalog(hub)
-    seen: set[str] = set()
-    nodes = []
-    for row in catalog:
-        node_id = str(row.get("id") or "")
-        if not node_id.startswith("gn_") or row.get("kind") != "concept" or node_id in seen:
-            continue
-        seen.add(node_id)
-        nodes.append(row)
-    if len(nodes) < 40:
-        raise UpstreamError("新浪概念", "概念目录不完整")
-    semaphore = asyncio.Semaphore(4)
-
-    async def load(node: dict):
-        async with semaphore:
-            try:
-                stocks, truncated = await _sina_stocks(hub, node["id"], 4, 100, "symbol")
-            except UpstreamError:
-                return None
-            if not stocks:
-                return None
-            hub.sw_members[node["id"]] = (time.monotonic(), stocks, truncated)
-            board = summarize_shenwan_board(node, stocks)
-            board["kind"] = "concept"
-            board["source"] = "新浪概念"
-            board["standard"] = "新浪概念"
-            board["stat_note"] = "概念成分涨幅简单平均" + ("，成分较多只取到前 400 只" if truncated else "")
-            board["level"] = None
-            return board
-
-    loaded = await asyncio.gather(*(load(node) for node in nodes))
-    rows = [row for row in loaded if row and row.get("pct") is not None]
-    if len(rows) < 40:
-        raise UpstreamError("新浪概念", "概念成分行情不完整")
-    pools = None
-    for _attempt in range(2):
-        try:
-            pools = await get_pools(hub)
-            break
-        except UpstreamError:
-            pools = None
-    if pools:
-        zt = {item["code"] for item in pools["zt"]["rows"]}
-        zb = {item["code"] for item in pools["zb"]["rows"]}
-        dt = {item["code"] for item in pools["dt"]["rows"]}
-        for row in rows:
-            cached = hub.sw_members.get(row["id"])
-            codes = {stock["code"] for stock in (cached[1] if cached else [])}
-            row["limit_up"] = len(codes & zt)
-            row["broken"] = len(codes & zb)
-            row["limit_down"] = len(codes & dt)
-    return rows
+    """同花顺概念。榜单涨跌幅用概念指数；点进去再按成分股拉明细。"""
+    html = await _ths_ajax(
+        hub,
+        "https://q.10jqka.com.cn/gn/index/field/199112/sort/desc/page/1/ajax/1/",
+        "https://q.10jqka.com.cn/gn/",
+    )
+    try:
+        rows = parse_ths_gn_section(html)
+    except ValueError as exc:
+        raise UpstreamError("同花顺概念", str(exc)) from exc
+    hub.ths_concepts = rows
+    for row in rows:
+        row["source"] = THS_CONCEPT_SOURCE
+        row["standard"] = THS_CONCEPT_SOURCE
+        row["stat_note"] = THS_CONCEPT_NOTE
+    return [row for row in rows if row.get("pct") is not None]
 
 
 async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[dict, bool]:
@@ -624,7 +687,7 @@ async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[di
             source = SHENWAN_LEVEL1_SOURCE
         else:
             rows = await _concept_rows(hub)
-            source = "新浪概念"
+            source = THS_CONCEPT_SOURCE
         active = info["active"]
         cleaned = []
         for row in rows:
@@ -937,14 +1000,19 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                         await get_boards(hub, "industry", parent=f"sw1_{family}000")
                 elif str(node).startswith("sw"):
                     await get_boards(hub, "industry")
+                elif str(node).startswith("ths_") and node not in hub.board_meta:
+                    await get_boards(hub, "concept")
                 elif str(node).startswith(("gn_", "chgn_")) and node not in hub.board_meta:
                     await get_boards(hub, "concept")
             pages = 1 if scope == "market" else (8 if str(node).startswith("sw") else 4)
             num = 100
-            sort = "symbol" if str(node).startswith(("sw", "gn_", "chgn_")) else "changepercent"
+            sort = "symbol" if str(node).startswith(("sw", "ths_", "gn_", "chgn_")) else "changepercent"
             cached = hub.sw_members.get(node or "")
             if cached and time.monotonic() - cached[0] < 150:
                 rows, truncated = cached[1], cached[2]
+            elif str(node).startswith("ths_"):
+                cid = str(node).split("_", 1)[1]
+                rows, truncated = await _ths_concept_members(hub, cid, 8)
             else:
                 rows, truncated = await _sina_stocks(hub, node, pages, num, sort)
                 if str(node).startswith("sw"):
@@ -981,6 +1049,10 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 slice_note = "申万成分较多，这里最多展示前 800 只。量比来自腾讯行情。"
             elif str(node).startswith("sw"):
                 slice_note = "成分股按申万一级节点拉取，量比来自腾讯行情。"
+            elif str(node).startswith("ths_") and truncated:
+                slice_note = "同花顺概念成分较多，这里最多展示前 80 只。量比来自腾讯行情。"
+            elif str(node).startswith("ths_"):
+                slice_note = "成分股按同花顺概念节点拉取，量比来自腾讯行情。"
             elif truncated:
                 slice_note = "成分较多，这里最多展示前 400 只。"
             else:
@@ -1160,6 +1232,8 @@ async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:
     limits, stale = await get_limits(hub)
     if node.startswith("sw"):
         members, truncated = await _sw_members(hub, node)
+    elif node.startswith("ths_"):
+        members, truncated = await _ths_concept_members(hub, node.split("_", 1)[1], 8)
     else:
         cached = hub.sw_members.get(node)
         if cached and time.monotonic() - cached[0] < 150:
@@ -1445,7 +1519,7 @@ async def get_flow(hub: Hub, kind: str) -> tuple[dict, bool]:
         fenlei = "0" if kind == "industry" else "1"
         rows = await _flow_pages(hub, fenlei)
         if kind == "concept":
-            rows = [row for row in rows if str(row.get("id") or "").startswith("gn_")]
+            rows = [row for row in rows if str(row.get("id") or "").startswith(("ths_", "gn_"))]
         rows.sort(key=lambda item: item["net"] if item.get("net") is not None else -1e30, reverse=True)
         for row in rows:
             _remember_board(hub, {**row, "kind": "industry" if kind == "industry" else "concept", "source": "新浪资金流"})
@@ -1688,15 +1762,21 @@ async def search(hub: Hub, query: str) -> dict:
         catalog = await _catalog(hub)
     except UpstreamError:
         catalog = []
-    for row in catalog:
-        hay = [row["name"], row["pinyin"], row["initials"], row["id"]]
+    concept_rows = hub.ths_concepts
+    if not concept_rows:
+        try:
+            concept_rows = await _concept_rows(hub)
+        except UpstreamError:
+            concept_rows = []
+    for row in list(catalog) + list(concept_rows):
+        hay = [row.get("name") or "", row.get("pinyin") or "", row.get("initials") or "", row.get("id") or ""]
         if any(lowered in item.lower() for item in hay if item):
             boards.append({
                 "type": "board",
                 "id": row["id"],
                 "name": row["name"],
-                "kind": row["kind"],
-                "path": row["path"],
+                "kind": row.get("kind") or node_kind(str(row["id"])) or "concept",
+                "path": row.get("path") or "",
             })
         if len(boards) >= 6:
             break
