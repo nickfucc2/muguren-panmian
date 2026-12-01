@@ -94,7 +94,6 @@ export function SidePanel({
   const [tab, setTab] = useState<Tab>("涨跌停")
   const [limits, setLimits] = useState<Limits | null>(null)
   const [flow, setFlow] = useState<Flow | null>(null)
-  const [flowKind, setFlowKind] = useState<"board" | "industry" | "concept" | "stock">("board")
   const [lhb, setLhb] = useState<Lhb | null>(null)
   const [unusual, setUnusual] = useState<Unusual | null>(null)
   const [recap, setRecap] = useState<Recap | null>(null)
@@ -183,7 +182,7 @@ export function SidePanel({
 
   useEffect(() => {
     if (!heavy || tab !== "资金") return
-    if (flowKind === "board" && !boardId) {
+    if (!boardId) {
       setFlow({
         kind: "board",
         source: "",
@@ -197,11 +196,7 @@ export function SidePanel({
       return
     }
     let dead = false
-    const path =
-      flowKind === "board"
-        ? `/api/flow?kind=board&node=${encodeURIComponent(boardId)}`
-        : `/api/flow?kind=${flowKind}`
-    api<Flow>(path)
+    api<Flow>(`/api/flow?kind=board&node=${encodeURIComponent(boardId)}`)
       .then((res) => {
         if (!dead) {
           setFlow(res.data)
@@ -217,7 +212,7 @@ export function SidePanel({
     return () => {
       dead = true
     }
-  }, [flowKind, tab, heavy, phase, boardId])
+  }, [tab, heavy, phase, boardId])
 
   useEffect(() => {
     if (!recapReady) return
@@ -409,67 +404,41 @@ export function SidePanel({
         )}
         {tab === "资金" && (
           <div>
-            <div className="flex flex-wrap gap-1 px-3 py-2 text-[12px]">
-              {([
-                ["board", "当前板块"],
-                ["industry", "申万全局"],
-                ["concept", "概念全局"],
-                ["stock", "全市场个股"],
-              ] as const).map(([id, label]) => (
-                <button key={id} type="button" className={`rounded px-2 py-0.5 ${flowKind === id ? "bg-ink text-paper" : "text-muted"}`} onClick={() => setFlowKind(id)}>
-                  {label}
-                </button>
-              ))}
-            </div>
             {flowError && <p className="px-3 text-[12px] text-up">{flowError}</p>}
-            {flowKind === "board" && (
-              <p className="px-3 pb-1 text-[12px] text-paper">
-                {flow?.name || board?.name || "未选板块"}
-                {flow?.total_amount != null && (
-                  <span className="ml-2 text-muted">总成交额 {amount(flow.total_amount)}</span>
-                )}
-              </p>
-            )}
+            <p className="px-3 pt-2 pb-1 text-[12px] text-paper">
+              {flow?.name || board?.name || "未选板块"}
+              {flow?.total_amount != null && (
+                <span className="ml-2 text-muted">总成交额 {amount(flow.total_amount)}</span>
+              )}
+            </p>
             <p className="px-3 text-[11px] leading-4 text-muted">{flow?.note} {flow?.source}</p>
-            {flowKind === "board" ? (
-              <ul>
-                <li className="flex items-center gap-2 px-3 py-1 text-[11px] text-muted">
-                  <span className="w-6">#</span>
-                  <span className="w-20">名称</span>
-                  <span className="w-14 text-right">涨幅</span>
-                  <span className="w-14 text-right">净流入</span>
-                  <span className="ml-auto text-right">成交额</span>
+            <ul>
+              <li className="flex items-center gap-2 px-3 py-1 text-[11px] text-muted">
+                <span className="w-6">#</span>
+                <span className="w-20">名称</span>
+                <span className="w-14 text-right">涨幅</span>
+                <span className="w-14 text-right">净流入</span>
+                <span className="ml-auto text-right">成交额</span>
+              </li>
+              {(flow?.items || []).map((row) => (
+                <li key={row.code || row.name}>
+                  <button
+                    type="button"
+                    className="flex w-full items-baseline gap-2 px-3 py-1 text-left text-[13px] hover:bg-panel-2"
+                    onClick={() => row.code && onOpen(row.code, row.name)}
+                  >
+                    <span className="num w-6 text-muted">{row.rank ?? "—"}</span>
+                    <span className="w-20 truncate">{row.name}</span>
+                    <span className={`num w-14 text-right ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
+                    <span className="num w-14 text-right text-muted">{row.net == null ? "—" : amount(row.net)}</span>
+                    <span className="num ml-auto text-right">{amount(row.amount)}</span>
+                  </button>
                 </li>
-                {(flow?.items || []).map((row) => (
-                  <li key={row.code || row.name}>
-                    <button
-                      type="button"
-                      className="flex w-full items-baseline gap-2 px-3 py-1 text-left text-[13px] hover:bg-panel-2"
-                      onClick={() => row.code && onOpen(row.code, row.name)}
-                    >
-                      <span className="num w-6 text-muted">{row.rank ?? "—"}</span>
-                      <span className="w-20 truncate">{row.name}</span>
-                      <span className={`num w-14 text-right ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
-                      <span className="num w-14 text-right text-muted">{row.net == null ? "—" : amount(row.net)}</span>
-                      <span className="num ml-auto text-right">{amount(row.amount)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <ul>
-                {(flow?.items || []).map((row) => (
-                  <li key={row.id || row.code || row.name} className="flex items-baseline gap-2 px-3 py-1 text-[13px]">
-                    <span className="w-28 truncate">{row.name}</span>
-                    <span className={`num ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
-                    <span className={`num ml-auto ${toneClass(row.net)}`}>{row.net == null ? "—" : amount(row.net)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
+              ))}
+            </ul>
             {flow && flow.items.length === 0 && (
               <p className="px-3 py-4 text-sm text-muted">
-                {flowKind === "board" && !boardId ? "先在左侧选择板块" : "资金列表是空的"}
+                {!boardId ? "先在左侧选择板块" : "资金列表是空的"}
               </p>
             )}
           </div>
