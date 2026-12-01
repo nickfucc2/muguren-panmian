@@ -21,6 +21,7 @@ export default function App() {
   const [globals, setGlobals] = useState<GlobalQuote[]>([])
   const [breadth, setBreadth] = useState<Breadth | null>(null)
   const [boards, setBoards] = useState<Board[]>([])
+  const [boardsLoading, setBoardsLoading] = useState(false)
   const [level2Parent, setLevel2Parent] = useState<Board | null>(null)
   const [level2Boards, setLevel2Boards] = useState<Board[]>([])
   const [level2Error, setLevel2Error] = useState("")
@@ -158,20 +159,26 @@ export default function App() {
     if (!boardEvery) return
     let dead = false
     let timer = 0
+    let first = true
     const run = async () => {
       if (document.hidden) {
         timer = window.setTimeout(run, 1500)
         return
       }
+      if (first) setBoardsLoading(true)
       try {
         const res = await api<{ items: Board[]; source: string }>(`/api/boards?kind=${kind}`)
         if (!dead) {
-          setBoards(res.data.items)
+          const items = res.data.items.filter((item) => item.kind === kind)
+          setBoards(items)
           setStale((prev) => prev || res.stale)
           setErrors((prev) => ({ ...prev, boards: "" }))
         }
       } catch (err) {
         if (!dead) setErrors((prev) => ({ ...prev, boards: messageOf(err) }))
+      } finally {
+        if (!dead) setBoardsLoading(false)
+        first = false
       }
       if (!dead) timer = window.setTimeout(run, boardEvery * 1000)
     }
@@ -216,7 +223,8 @@ export default function App() {
 
   useEffect(() => {
     if (mode !== "board" || boards.length === 0) return
-    if (selection && selection.kind === kind) return
+    if (boards.some((item) => item.kind !== kind)) return
+    if (selection && selection.kind === kind && boards.some((item) => item.id === selection.id)) return
     const first = boards[0]
     setSelection({ id: first.id, name: first.name, kind })
   }, [boards, kind, mode, selection])
@@ -369,14 +377,18 @@ export default function App() {
             stale={stale}
             source={(level2Parent && kind === "industry" ? level2Boards[0]?.source : boards[0]?.source) || ""}
             drillParent={level2Parent && kind === "industry" ? level2Parent.name : null}
-            loading={level2Loading && kind === "industry" && Boolean(level2Parent)}
+            loading={(boardsLoading && boards.length === 0) || (level2Loading && kind === "industry" && Boolean(level2Parent))}
             onKind={(next) => {
+              if (next === kind && !(level2Parent && kind === "industry")) return
               setKind(next)
+              setBoards([])
+              setBoardsLoading(true)
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")
               setSelection(null)
               setMode("board")
+              setErrors((prev) => ({ ...prev, boards: "" }))
             }}
             onDrill={(board) => {
               setKind("industry")

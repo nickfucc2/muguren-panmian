@@ -54,8 +54,14 @@ export function BoardTable({
               返回申万一级
             </button>
           )}
-          <span>{stale ? "沿用稍早快照 · " : ""}{source || "板块"}</span>
-          <span>{drillParent ? `申万二级 · ${drillParent}` : "行业榜是申万2021一级，点「二级」看更细的行业"}</span>
+          <span>{stale ? "沿用稍早快照 · " : ""}{source || (kind === "concept" ? "新浪概念" : "申万")}</span>
+          <span>
+            {drillParent
+              ? `申万二级 · ${drillParent}`
+              : kind === "concept"
+                ? "概念按成分涨幅简单平均"
+                : "行业榜是申万2021一级，点「二级」看更细的行业"}
+          </span>
         </div>
       </header>
       {error && <p className="px-3 py-4 text-sm text-up">{error}</p>}
@@ -111,7 +117,9 @@ export function BoardTable({
               ))}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={11} className="px-3 py-6 text-muted">{loading ? "申万二级加载中" : "板块列表还是空的"}</td>
+                  <td colSpan={11} className="px-3 py-6 text-muted">
+                    {loading ? (kind === "concept" ? "概念加载中" : drillParent ? "申万二级加载中" : "申万一级加载中") : "板块列表还是空的"}
+                  </td>
                 </tr>
               )}
             </tbody>

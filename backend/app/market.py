@@ -546,6 +546,62 @@ async def _shenwan_level2_rows(hub: Hub, parent_id: str) -> list[dict]:
     return rows
 
 
+async def _concept_rows(hub: Hub) -> list[dict]:
+    """新浪概念。均涨幅、涨跌家数都按成分股计算，不用资金流里的另一套平均数。"""
+    catalog = await _load_catalog(hub)
+    seen: set[str] = set()
+    nodes = []
+    for row in catalog:
+        node_id = str(row.get("id") or "")
+        if not node_id.startswith("gn_") or row.get("kind") != "concept" or node_id in seen:
+            continue
+        seen.add(node_id)
+        nodes.append(row)
+    if len(nodes) < 40:
+        raise UpstreamError("新浪概念", "概念目录不完整")
+    semaphore = asyncio.Semaphore(4)
+
+    async def load(node: dict):
+        async with semaphore:
+            try:
+                stocks, truncated = await _sina_stocks(hub, node["id"], 4, 100, "symbol")
+            except UpstreamError:
+                return None
+            if not stocks:
+                return None
+            hub.sw_members[node["id"]] = (time.monotonic(), stocks, truncated)
+            board = summarize_shenwan_board(node, stocks)
+            board["kind"] = "concept"
+            board["source"] = "新浪概念"
+            board["standard"] = "新浪概念"
+            board["stat_note"] = "概念成分涨幅简单平均" + ("，成分较多只取到前 400 只" if truncated else "")
+            board["level"] = None
+            return board
+
+    loaded = await asyncio.gather(*(load(node) for node in nodes))
+    rows = [row for row in loaded if row and row.get("pct") is not None]
+    if len(rows) < 40:
+        raise UpstreamError("新浪概念", "概念成分行情不完整")
+    pools = None
+    for _attempt in range(2):
+        try:
+            pools = await get_pools(hub)
+            break
+        except UpstreamError:
+            pools = None
+    if pools:
+        zt = {item["code"] for item in pools["zt"]["rows"]}
+        zb = {item["code"] for item in pools["zb"]["rows"]}
+        dt = {item["code"] for item in pools["dt"]["rows"]}
+        for row in rows:
+            cached = hub.sw_members.get(row["id"])
+            codes = {stock["code"] for stock in (cached[1] if cached else [])}
+            row["limit_up"] = len(codes & zt)
+            row["broken"] = len(codes & zb)
+            row["limit_down"] = len(codes & dt)
+    return rows
+
+
 async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[dict, bool]:
     info = session_info()
     if kind not in {"industry", "concept"}:
@@ -563,18 +619,7 @@ async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[di
             rows = await _shenwan_industry_rows(hub)
             source = SHENWAN_LEVEL1_SOURCE
         else:
-            raw = await _flow_pages(hub, "1")
-            rows = []
-            for item in raw:
-                if not str(item["id"]).startswith("gn_"):
-                    continue
-                rows.append({
-                    **item,
-                    "kind": "concept",
-                    "count": None,
-                    "amount": None,
-                    "source": "新浪概念",
-                })
+            rows = await _concept_rows(hub)
             source = "新浪概念"
         active = info["active"]
         cleaned = []
@@ -592,7 +637,7 @@ async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[di
         ttl = 90 if info["active"] else 300
         stale = 1800
     else:
-        ttl = ttl_for("boards", info)
+        ttl = 90 if info["active"] else 300
         stale = 1200
     cache_key = f"boards-sw2-{parent}" if parent else f"boards-{kind}"
     return await hub.store.fetch(cache_key, ttl, factory, stale=stale, fail_cooldown=20)
@@ -817,13 +862,13 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                     family = shenwan_family(node)
                     if family:
                         await get_boards(hub, "industry", parent=f"sw1_{family}000")
-                else:
+                elif str(node).startswith("sw"):
                     await get_boards(hub, "industry")
-                if node not in hub.board_meta:
+                elif str(node).startswith(("gn_", "chgn_")) and node not in hub.board_meta:
                     await get_boards(hub, "concept")
             pages = 1 if scope == "market" else (8 if str(node).startswith("sw") else 4)
             num = 100
-            sort = "symbol" if str(node).startswith("sw") else "changepercent"
+            sort = "symbol" if str(node).startswith(("sw", "gn_", "chgn_")) else "changepercent"
             cached = hub.sw_members.get(node or "")
             if cached and time.monotonic() - cached[0] < 150:
                 rows, truncated = cached[1], cached[2]
