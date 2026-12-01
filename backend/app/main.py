@@ -24,9 +24,9 @@ from app.market import (
     get_board_ladder,
     get_global,
     get_indices,
+    get_hot,
     get_lhb,
     get_limits,
-    get_recap,
     get_rhythm,
     get_stock_detail,
     get_stock_list,
@@ -226,13 +226,13 @@ async def unusual(request: Request, node: str = Query("")):
     return ok(data, stale, "行情差分 + 东方财富涨停专题")
 
 
-@app.get("/api/recap")
-async def recap(request: Request):
+@app.get("/api/hot")
+async def hot(request: Request, node: str = Query("")):
     try:
-        data, stale = await get_recap(hub_of(request))
+        data, stale = await get_hot(hub_of(request), node or None)
     except UpstreamError as exc:
         return fail(exc)
-    return ok(data, stale, "本页行情整理")
+    return ok(data, stale, "东财人气 + 同花顺热股 + 新浪成交额")
 
 
 @app.get("/api/search")

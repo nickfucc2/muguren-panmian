@@ -309,32 +309,42 @@ export interface Unusual {
   errors: string[]
 }
 
-export interface RecapMood {
-  label: string
-  confidence: string
-  reasons: string[]
-  note: string
+export interface HotItem {
+  rank: number | null
+  code: string
+  name: string
+  pct?: number | null
+  heat?: number | null
+  hint?: string | null
+  score?: number | null
+  adapt?: Adapt | null
 }
 
-export interface Recap {
-  ready: boolean
-  message?: string
-  quote_date?: string
-  title?: string
-  text?: string
-  mood?: RecapMood
-  sections?: {
-    frame?: string
-    structure?: string
-    observe?: string[]
-  }
-  breadth?: Breadth
-  promotion_rate?: number | null
-  industries?: { name: string; pct: number | null; leader_name?: string | null }[]
-  concepts?: { name: string; pct: number | null; leader_name?: string | null }[]
-  ladder?: { label: string; count: number }[]
-  review?: LimitReview
-  source?: string
+export interface HotColumn {
+  id: string
+  name: string
+  note: string
+  items: HotItem[]
+}
+
+export interface HotMerged {
+  code: string
+  name: string
+  pct?: number | null
+  eastmoney?: number | null
+  ths?: number | null
+  sina?: number | null
+  hit: number
+  score?: number | null
+  adapt?: Adapt | null
+}
+
+export interface Hot {
+  columns: HotColumn[]
+  merged: HotMerged[]
+  errors: string[]
+  note: string
+  node?: string | null
 }
 
 export interface Spec {

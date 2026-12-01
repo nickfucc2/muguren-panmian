@@ -1,10 +1,57 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
-import type { BoardLadder, Flow, Lhb, LimitReview, LimitRow, Limits, Move, Recap, Session, Unusual } from "../types"
+import type { BoardLadder, Flow, Hot, HotItem, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
+import { ScoreMark } from "./ScoreMark"
 
-const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "复盘"] as const
+const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "热榜"] as const
 type Tab = (typeof TABS)[number]
+
+function HotColumnList({
+  title,
+  note,
+  items,
+  onOpen,
+}: {
+  title: string
+  note: string
+  items: HotItem[]
+  onOpen: (code: string, name: string) => void
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="sticky top-0 z-10 border-b border-line bg-panel px-2 py-1.5">
+        <div className="text-[12px] text-gold">{title}</div>
+        <p className="text-[10px] leading-4 text-muted">{note}</p>
+      </div>
+      {items.length === 0 ? (
+        <p className="px-2 py-3 text-[12px] text-muted">暂无</p>
+      ) : (
+        <ul>
+          {items.map((item) => (
+            <li key={`${title}-${item.code}`}>
+              <button
+                type="button"
+                className="flex w-full items-start gap-1 border-b border-line/50 px-2 py-1.5 text-left hover:bg-panel-2"
+                onClick={() => onOpen(item.code, item.name)}
+              >
+                <span className="num w-4 shrink-0 pt-0.5 text-[11px] text-muted">{item.rank ?? "—"}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12px] text-paper">{item.name}</span>
+                  <span className={`num text-[11px] ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
+                  {item.hint && <span className="mt-0.5 block text-[10px] leading-4 text-muted line-clamp-2">{item.hint}</span>}
+                </span>
+                <span className="shrink-0 pt-0.5">
+                  <ScoreMark adapt={item.adapt} />
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
 
 function MoveList({ items, onOpen }: { items: Move[]; onOpen: (code: string, name: string) => void }) {
   if (items.length === 0) return <p className="px-3 py-3 text-sm text-muted">这一栏暂时没有记录</p>
@@ -96,7 +143,9 @@ export function SidePanel({
   const [flow, setFlow] = useState<Flow | null>(null)
   const [lhb, setLhb] = useState<Lhb | null>(null)
   const [unusual, setUnusual] = useState<Unusual | null>(null)
-  const [recap, setRecap] = useState<Recap | null>(null)
+  const [hot, setHot] = useState<Hot | null>(null)
+  const [hotError, setHotError] = useState("")
+  const [hotView, setHotView] = useState<"columns" | "merged">("columns")
   const [poolTab, setPoolTab] = useState<"zt" | "zb" | "dt">("zt")
   const [poolGrouped, setPoolGrouped] = useState(true)
   // 按分类默认全部展开；点分类名只收起/再展开这一组。
@@ -112,7 +161,6 @@ export function SidePanel({
 
   const heavy = session?.polls.heavy
   const phase = session?.phase
-  const recapReady = session?.recap_ready
   const boardId = board?.id || ""
 
   useEffect(() => {
@@ -215,19 +263,31 @@ export function SidePanel({
   }, [tab, heavy, phase, boardId])
 
   useEffect(() => {
-    if (!recapReady) return
+    if (!heavy || tab !== "热榜") return
     let dead = false
-    api<Recap>("/api/recap")
-      .then((res) => {
-        if (!dead) setRecap(res.data)
-      })
-      .catch((err: unknown) => {
-        if (!dead) setRecap({ ready: false, message: err instanceof Error ? err.message : "复盘生成失败" })
-      })
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      try {
+        const path = boardId ? `/api/hot?node=${encodeURIComponent(boardId)}` : "/api/hot"
+        const res = await api<Hot>(path)
+        if (dead) return
+        setHot(res.data)
+        setHotError("")
+      } catch (err) {
+        if (!dead) setHotError(err instanceof Error ? err.message : "热榜加载失败")
+      }
+      if (!dead) timer = window.setTimeout(run, heavy * 1000)
+    }
+    run()
     return () => {
       dead = true
+      window.clearTimeout(timer)
     }
-  }, [recapReady, phase])
+  }, [tab, heavy, phase, boardId])
 
   const pool = poolTab === "zt" ? limits?.zt : poolTab === "zb" ? limits?.zb : limits?.dt
   const industryGroups = useMemo(() => {
@@ -338,6 +398,9 @@ export function SidePanel({
                 ))}
               </ul>
             )}
+            <div className="px-3 pb-1 pt-3 text-[12px] text-gold">涨停复盘表</div>
+            <ReviewBlock review={limits?.review} onOpen={onOpen} />
+            {!limits?.review && <p className="px-3 pb-3 text-[12px] text-muted">涨停池加载后会在这里展开高度、板块和首封时间。</p>}
           </div>
         )}
         {tab === "梯队" && (
@@ -495,53 +558,77 @@ export function SidePanel({
             <MoveList items={unusual?.scan || []} onOpen={onOpen} />
           </div>
         )}
-        {tab === "复盘" && (
-          <div className="space-y-2 text-sm leading-6">
-            <div className="space-y-2 px-3 py-3">
-              {!recapReady && <p className="text-muted">北京时间 15:00 后生成盘后复盘文字。涨停复盘表随时可看。</p>}
-              {recapReady && !recap?.ready && <p className="text-muted">{recap?.message || "复盘整理中"}</p>}
-              {recap?.ready && (
-                <>
-                  <h3 className="text-base">{recap.title}</h3>
-                  {recap.mood && (
-                    <p className="rounded-md bg-ink/50 px-2 py-1 text-[13px]">
-                      <span className="text-gold">情绪 {recap.mood.label}</span>
-                      <span className="ml-2 text-muted">置信{recap.mood.confidence}</span>
-                      <span className="mt-0.5 block text-[11px] text-muted">
-                        {(recap.mood.reasons || []).join("；")}
-                      </span>
-                    </p>
-                  )}
-                  {recap.sections ? (
-                    <div className="space-y-2 text-[13px] leading-6">
-                      <div>
-                        <div className="text-[12px] text-gold">框架</div>
-                        <p>{recap.sections.frame}</p>
-                      </div>
-                      <div>
-                        <div className="text-[12px] text-gold">结构</div>
-                        <p>{recap.sections.structure}</p>
-                      </div>
-                      <div>
-                        <div className="text-[12px] text-gold">观察</div>
-                        <ul className="list-decimal space-y-1 pl-4">
-                          {(recap.sections.observe || []).map((line) => (
-                            <li key={line}>{line}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    </div>
-                  ) : (
-                    <p>{recap.text}</p>
-                  )}
-                  <p className="text-[11px] text-muted">{recap.mood?.note}</p>
-                  <p className="text-[11px] text-muted">{recap.source}</p>
-                </>
-              )}
+        {tab === "热榜" && (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-1 px-2 pt-2 text-[12px]">
+              {([
+                ["columns", "三列对照"],
+                ["merged", "合并+适配度"],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`rounded px-2 py-0.5 ${hotView === id ? "bg-ink text-paper" : "text-muted"}`}
+                  onClick={() => setHotView(id)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-            <div className="px-3 pb-1 text-[12px] text-gold">涨停复盘表</div>
-            <ReviewBlock review={recap?.review || limits?.review} onOpen={onOpen} />
-            {!recap?.review && !limits?.review && <p className="px-3 pb-3 text-[12px] text-muted">涨停池加载后会在这里展开高度、板块和首封时间。</p>}
+            <p className="px-3 text-[11px] leading-5 text-muted">{hot?.note || "加载三家公开热榜…"}</p>
+            {hotError && <p className="px-3 text-[12px] text-up">{hotError}</p>}
+            {(hot?.errors || []).map((err) => (
+              <p key={err} className="px-3 text-[11px] text-muted">{err}</p>
+            ))}
+            {hotView === "columns" && (
+              <div className="flex min-w-0 divide-x divide-line overflow-x-auto">
+                {(hot?.columns || [
+                  { id: "eastmoney", name: "东财人气", note: "", items: [] },
+                  { id: "ths", name: "同花顺热股", note: "", items: [] },
+                  { id: "sina", name: "新浪成交额", note: "", items: [] },
+                ]).map((column) => (
+                  <HotColumnList
+                    key={column.id}
+                    title={column.name}
+                    note={column.note}
+                    items={column.items}
+                    onOpen={onOpen}
+                  />
+                ))}
+              </div>
+            )}
+            {hotView === "merged" && (
+              <div className="px-1 pb-2">
+                <div className="grid grid-cols-[minmax(0,1.2fr)_repeat(3,2.2rem)_3.2rem] gap-1 border-b border-line px-2 py-1 text-[10px] text-muted">
+                  <span>股票</span>
+                  <span className="text-center">东财</span>
+                  <span className="text-center">同花</span>
+                  <span className="text-center">新浪</span>
+                  <span className="text-right">适配度</span>
+                </div>
+                <ul>
+                  {(hot?.merged || []).map((row) => (
+                    <li key={row.code}>
+                      <button
+                        type="button"
+                        className="grid w-full grid-cols-[minmax(0,1.2fr)_repeat(3,2.2rem)_3.2rem] items-center gap-1 px-2 py-1.5 text-left hover:bg-panel-2"
+                        onClick={() => onOpen(row.code, row.name)}
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate text-[12px]">{row.name}</span>
+                          <span className={`num text-[11px] ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
+                        </span>
+                        <span className="num text-center text-[11px] text-muted">{row.eastmoney ?? "—"}</span>
+                        <span className="num text-center text-[11px] text-muted">{row.ths ?? "—"}</span>
+                        <span className="num text-center text-[11px] text-muted">{row.sina ?? "—"}</span>
+                        <span className="justify-self-end"><ScoreMark adapt={row.adapt} /></span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {(hot?.merged || []).length === 0 && <p className="px-3 py-4 text-sm text-muted">热榜合并表加载中</p>}
+              </div>
+            )}
           </div>
         )}
       </div>

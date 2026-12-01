@@ -50,7 +50,6 @@ from app.parsers import (
     summarize_shenwan_board,
     tencent_symbol,
 )
-from app.recap_write import build_recap_sections
 from app.rhythm import close_statuses, is_new_high, march_status, rhythm_action, wider_anchor
 from app.score import AdaptInput, compute_adapt
 from app.tape import Tape
@@ -131,14 +130,16 @@ def clean_codes(raw: str) -> list[str]:
 
 
 def _headers(url: str) -> dict[str, str]:
+    if "emappdata.eastmoney.com" in url:
+        return {"Referer": "https://guba.eastmoney.com/", "Content-Type": "application/json"}
     if "eastmoney.com" in url:
         return {"Referer": "https://quote.eastmoney.com/"}
     if "sina.com" in url or "sina.cn" in url:
         return {"Referer": "https://finance.sina.com.cn/"}
     if "gtimg.cn" in url or "qq.com" in url:
         return {"Referer": "https://finance.qq.com/"}
-    if "10jqka.com.cn" in url:
-        return {"Referer": "https://q.10jqka.com.cn/"}
+    if "10jqka.com.cn" in url or "thsi.cn" in url:
+        return {"Referer": "https://eq.10jqka.com.cn/"}
     return {}
 
 
@@ -167,6 +168,21 @@ async def _json(hub: Hub, url: str, params: dict | None, timeout: float, source:
         raise UpstreamError(source, "上游返回是空的")
     try:
         return json.loads(stripped)
+    except json.JSONDecodeError as exc:
+        raise UpstreamError(source, "上游返回无法解析") from exc
+
+
+async def _json_post(hub: Hub, url: str, body: dict, timeout: float, source: str):
+    try:
+        response = await hub.http.post(url, json=body, headers=_headers(url), timeout=timeout)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise UpstreamError(source, "上游暂时没有返回") from exc
+    text = _decode(response.content, "utf-8").strip()
+    if not text:
+        raise UpstreamError(source, "上游返回是空的")
+    try:
+        return json.loads(text)
     except json.JSONDecodeError as exc:
         raise UpstreamError(source, "上游返回无法解析") from exc
 
@@ -1975,100 +1991,232 @@ async def get_unusual(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
     return await hub.store.fetch(cache_key, ttl, factory, stale=300)
 
 
-async def _yesterday_zt_stats(hub: Hub) -> tuple[set[str], int | None]:
+HOT_LIMIT = 15
+
+
+async def _hot_eastmoney(hub: Hub, limit: int = HOT_LIMIT) -> dict:
+    payload = await _json_post(
+        hub,
+        "https://emappdata.eastmoney.com/stockrank/getAllCurrentList",
+        {
+            "appId": "appId01",
+            "globalId": "786e4c21-70dc-435a-93bb-38",
+            "marketType": "",
+            "pageNo": 1,
+            "pageSize": limit,
+        },
+        8,
+        "东财人气榜",
+    )
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise UpstreamError("东财人气榜", "人气榜是空的")
+    items = []
+    for row in rows[:limit]:
+        if not isinstance(row, dict):
+            continue
+        code = norm_code(row.get("sc"))
+        if not code:
+            continue
+        items.append({
+            "rank": int(row["rk"]) if row.get("rk") is not None else len(items) + 1,
+            "code": code,
+            "name": "",
+            "heat": None,
+            "hint": None,
+        })
+    if not items:
+        raise UpstreamError("东财人气榜", "人气榜没有有效代码")
+    return {
+        "id": "eastmoney",
+        "name": "东财人气",
+        "note": "东方财富股吧人气榜公开接口，按当前关注热度排序。",
+        "items": items,
+    }
+
+
+async def _hot_ths(hub: Hub, limit: int = HOT_LIMIT) -> dict:
+    payload = await _json(
+        hub,
+        "https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock",
+        {"stock_type": "a", "type": "hour", "list_type": "normal"},
+        12,
+        "同花顺热股",
+    )
+    stock_list = ((payload.get("data") or {}).get("stock_list") if isinstance(payload, dict) else None) or []
+    if not isinstance(stock_list, list) or not stock_list:
+        raise UpstreamError("同花顺热股", "热股榜是空的")
+    items = []
+    for index, row in enumerate(stock_list[:limit], start=1):
+        if not isinstance(row, dict):
+            continue
+        code = norm_code(row.get("code"))
+        if not code:
+            continue
+        analyse = str(row.get("analyse") or "").strip()
+        hint = analyse.split("。")[0][:36] if analyse else None
+        if hint and analyse and not hint.endswith(("。", "！", "？")) and len(analyse) > len(hint):
+            hint = hint + "…"
+        heat = fnum(row.get("rate"))
+        items.append({
+            "rank": int(row["order"]) if str(row.get("order") or "").isdigit() else index,
+            "code": code,
+            "name": str(row.get("name") or ""),
+            "heat": heat,
+            "hint": hint,
+            "pct": fnum(row.get("rise_and_fall")),
+        })
+    if not items:
+        raise UpstreamError("同花顺热股", "热股榜没有有效代码")
+    return {
+        "id": "ths",
+        "name": "同花顺热股",
+        "note": "同花顺公开热股小时榜。旁注来自接口自带的 analyse 摘要，不是本站编写。",
+        "items": items,
+    }
+
+
+async def _hot_sina(hub: Hub, limit: int = HOT_LIMIT) -> dict:
+    payload = await _json(
+        hub,
+        "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
+        {
+            "page": 1,
+            "num": limit,
+            "sort": "amount",
+            "asc": 0,
+            "node": "hs_a",
+            "symbol": "",
+            "_s_r_a": "page",
+        },
+        10,
+        "新浪成交额",
+    )
+    if not isinstance(payload, list) or not payload:
+        raise UpstreamError("新浪成交额", "成交额榜是空的")
+    items = []
+    for index, row in enumerate(payload[:limit], start=1):
+        if not isinstance(row, dict):
+            continue
+        code = norm_code(row.get("code") or row.get("symbol"))
+        if not code:
+            continue
+        amount = fnum(row.get("amount"))
+        items.append({
+            "rank": index,
+            "code": code,
+            "name": str(row.get("name") or ""),
+            "heat": amount,
+            "hint": f"成交额 {amount / 1e8:.2f} 亿" if amount is not None else None,
+            "pct": fnum(row.get("changepercent")),
+        })
+    if not items:
+        raise UpstreamError("新浪成交额", "成交额榜没有有效代码")
+    return {
+        "id": "sina",
+        "name": "新浪成交额",
+        "note": "新浪沪深 A 股按成交额排序前排，反映资金堆叠，不是荐股。",
+        "items": items,
+    }
+
+
+def _hot_public_item(raw: dict, scored: dict | None) -> dict:
+    item = {
+        "rank": raw.get("rank"),
+        "code": raw.get("code"),
+        "name": (scored or {}).get("name") or raw.get("name") or raw.get("code"),
+        "pct": (scored or {}).get("pct") if scored and scored.get("pct") is not None else raw.get("pct"),
+        "heat": raw.get("heat"),
+        "hint": raw.get("hint"),
+        "score": (scored or {}).get("score"),
+        "adapt": (scored or {}).get("adapt"),
+    }
+    return item
+
+
+async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
+    """三家公开热榜对照，并给每只股票补上胜赢适配度。"""
     info = session_info()
-    trade_date = await _pool_date(hub)
+    preferred = clean_node(node) if node else ""
+    cache_key = f"hot:{preferred or 'none'}"
 
     async def factory():
-        payload = await _json(
-            hub,
-            "https://push2ex.eastmoney.com/getYesterdayZTPool",
-            {
-                "ut": "7eea3edcaed734bea9cbfc24409ed989",
-                "dpt": "wz.ztzt",
-                "Pageindex": 0,
-                "pagesize": 500,
-                "sort": "zs:desc",
-                "date": trade_date,
-            },
-            8,
-            "东方财富昨涨停",
-        )
-        if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
-            return {"codes": [], "total": 0}
-        pool = payload["data"].get("pool") or []
-        if not isinstance(pool, list):
-            return {"codes": [], "total": 0}
-        codes = [norm_code(item.get("c")) for item in pool if isinstance(item, dict)]
-        codes = [code for code in codes if code]
-        total = payload["data"].get("tc")
-        try:
-            total_n = int(total) if total is not None else len(codes)
-        except (TypeError, ValueError):
-            total_n = len(codes)
-        return {"codes": codes, "total": total_n}
+        errors: list[str] = []
+        columns_raw: list[dict] = []
+        for loader, label in (
+            (_hot_eastmoney, "东财人气"),
+            (_hot_ths, "同花顺热股"),
+            (_hot_sina, "新浪成交额"),
+        ):
+            try:
+                columns_raw.append(await loader(hub))
+            except UpstreamError as exc:
+                errors.append(f"{label}：{exc}")
+                columns_raw.append({
+                    "id": {"东财人气": "eastmoney", "同花顺热股": "ths", "新浪成交额": "sina"}.get(label, label),
+                    "name": label,
+                    "note": str(exc),
+                    "items": [],
+                })
 
-    try:
-        data, _stale = await hub.store.fetch("pool-yesterday-zt", ttl_for("heavy", info), factory, stale=900)
-    except UpstreamError:
-        return set(), None
-    return set(data.get("codes") or []), data.get("total")
+        codes: list[str] = []
+        seen: set[str] = set()
+        for column in columns_raw:
+            for item in column.get("items") or []:
+                code = item.get("code")
+                if code and code not in seen:
+                    seen.add(code)
+                    codes.append(code)
 
+        scored_map: dict[str, dict] = {}
+        if codes:
+            try:
+                scored, _stale = await get_stock_list(hub, node=preferred or None, codes=codes, scope="codes")
+                scored_map = {row["code"]: row for row in scored.get("items") or []}
+            except UpstreamError as exc:
+                errors.append(f"适配度行情：{exc}")
 
-async def get_recap(hub: Hub) -> tuple[dict, bool]:
-    info = session_info()
-    if not info["recap_ready"]:
+        columns = []
+        for column in columns_raw:
+            columns.append({
+                "id": column.get("id"),
+                "name": column.get("name"),
+                "note": column.get("note"),
+                "items": [_hot_public_item(item, scored_map.get(item["code"])) for item in (column.get("items") or [])],
+            })
+
+        # 合并对照表：谁上了哪家榜 + 适配度
+        ranks = {column["id"]: {item["code"]: item["rank"] for item in column["items"]} for column in columns}
+        merged = []
+        for code in codes:
+            row = scored_map.get(code) or {}
+            em = ranks.get("eastmoney", {}).get(code)
+            ths = ranks.get("ths", {}).get(code)
+            sina = ranks.get("sina", {}).get(code)
+            hit = sum(1 for value in (em, ths, sina) if value is not None)
+            merged.append({
+                "code": code,
+                "name": row.get("name") or code,
+                "pct": row.get("pct"),
+                "eastmoney": em,
+                "ths": ths,
+                "sina": sina,
+                "hit": hit,
+                "score": row.get("score"),
+                "adapt": row.get("adapt"),
+            })
+        merged.sort(key=lambda item: (-(item.get("hit") or 0), -(item.get("score") if item.get("score") is not None else -1), item["code"]))
+
         return {
-            "ready": False,
-            "message": "北京时间 15:00 后生成盘后复盘。交易时段请直接看上面的涨跌家数和板块。",
-        }, False
-
-    async def factory():
-        indices, _a = await get_indices(hub)
-        breadth, _b = await get_breadth(hub)
-        industry, _c = await get_boards(hub, "industry")
-        concept, _d = await get_boards(hub, "concept")
-        limits, _e = await get_limits(hub)
-        yesterday_codes, yesterday_total = await _yesterday_zt_stats(hub)
-        zt_rows = limits.get("zt") or []
-        promoted = None
-        promotion_rate = None
-        if yesterday_codes:
-            promoted = sum(1 for row in zt_rows if row.get("code") in yesterday_codes and (row.get("boards") or 0) >= 2)
-            if yesterday_total:
-                promotion_rate = round(promoted / yesterday_total * 100, 2)
-        quote_date = indices.get("quote_date") or breadth.get("quote_date") or info["now"][:10]
-        industries = [{"name": item["name"], "pct": item["pct"], "leader_name": item.get("leader_name")} for item in industry["items"][:5]]
-        concepts = [{"name": item["name"], "pct": item["pct"], "leader_name": item.get("leader_name")} for item in concept["items"][:5]]
-        ladder = limits["ladder"]
-        written = build_recap_sections(
-            indices=indices,
-            breadth=breadth,
-            industries=industries,
-            concepts=concepts,
-            limits=limits,
-            promotion_rate=promotion_rate,
-            promoted=promoted,
-            yesterday_zt=yesterday_total,
-        )
-        return {
-            "ready": True,
-            "quote_date": quote_date,
-            "title": f"{quote_date} 盘后复盘",
-            "text": written["text"],
-            "mood": written["mood"],
-            "sections": written["sections"],
-            "breadth": {key: breadth.get(key) for key in ("up", "down", "flat", "up_ratio", "limit_up", "broken", "limit_down", "broken_rate")},
-            "promotion_rate": promotion_rate,
-            "industries": industries,
-            "concepts": concepts,
-            "ladder": [{"label": group["label"], "count": group["count"]} for group in ladder],
-            "review": limits.get("review") or limit_review_tables(limits.get("zt") or [], ladder),
-            "source": "由本页指数、涨跌分布、板块、涨停池和昨涨停整理；情绪阶段为启发式，没有另编数字或新闻。",
+            "columns": columns,
+            "merged": merged,
+            "errors": errors,
+            "note": "三列分别是东财人气、同花顺热股、新浪成交额公开榜；右侧适配度是胜赢算法，按当前板块或申万一级对齐。不是荐股。",
+            "node": preferred or None,
         }
 
-    data, stale = await hub.store.fetch("recap-v2", 120 if info["phase"] == "post" else 300, factory, stale=3600)
-    return data, stale
+    ttl = 30 if info["active"] else ttl_for("heavy", info)
+    return await hub.store.fetch(cache_key, ttl, factory, stale=300)
 
 
 async def _catalog(hub: Hub) -> list[dict]:
