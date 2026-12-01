@@ -160,9 +160,21 @@ export function SidePanel({
                   {label}
                 </button>
               ))}
-              <button type="button" className={`ml-auto rounded px-2 py-0.5 ${poolGrouped ? "bg-ink text-gold" : "text-muted"}`} onClick={() => setPoolGrouped((value) => !value)}>
-                {poolGrouped ? "按分类" : "按时间"}
-              </button>
+              <div className="ml-auto flex gap-1">
+                {([
+                  [false, "按时间"],
+                  [true, "按分类"],
+                ] as const).map(([grouped, label]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    className={`rounded px-2 py-0.5 ${poolGrouped === grouped ? "bg-ink text-paper" : "bg-panel-2/50 text-muted/70"}`}
+                    onClick={() => setPoolGrouped(grouped)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             </div>
             <p className="px-2 pb-1 text-[11px] leading-4 text-muted">{limits?.note}</p>
             {(pool || []).length === 0 && <p className="px-3 py-4 text-sm text-muted">{limits ? "这一池今天没有股票" : "加载中"}</p>}
