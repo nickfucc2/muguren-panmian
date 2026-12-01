@@ -174,6 +174,36 @@ export interface LimitRow {
   market: string
 }
 
+export interface Rhythm {
+  as_of: string
+  phase: string
+  march: "进军" | "撤军" | "震荡" | null
+  new_high: boolean | null
+  action: string | null
+  blocked: boolean
+  full_a: {
+    code: string
+    name: string
+    price: number
+    pct: number | null
+    anchor_high: number
+    anchor_low: number
+    anchor_date: string
+  }
+  first_board: {
+    code: string
+    name: string
+    price: number
+    pct: number | null
+    prior_high: number | null
+    prior_high_date: string | null
+    new_high: boolean | null
+    missing_years: number[]
+  }
+  source: string
+  note: string
+}
+
 export interface BoardLadder {
   node: string
   count: number

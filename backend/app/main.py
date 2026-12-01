@@ -27,6 +27,7 @@ from app.market import (
     get_lhb,
     get_limits,
     get_recap,
+    get_rhythm,
     get_stock_detail,
     get_stock_list,
     get_unusual,
@@ -164,6 +165,15 @@ async def stock_detail(
         return fail(exc)
     payload = {**data, "quote": stock_public(data["quote"])}
     return ok(payload, stale, data.get("source") or "腾讯行情")
+
+
+@app.get("/api/rhythm")
+async def rhythm(request: Request):
+    try:
+        data, stale = await get_rhythm(hub_of(request))
+    except UpstreamError as exc:
+        return fail(exc)
+    return ok(data, stale, data.get("source") or "")
 
 
 @app.get("/api/limits")

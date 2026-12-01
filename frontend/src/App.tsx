@@ -3,6 +3,7 @@ import { api } from "./api"
 import { BoardTable } from "./components/BoardTable"
 import { BreadthBar } from "./components/BreadthBar"
 import { IndexStrip } from "./components/IndexStrip"
+import { RhythmBar } from "./components/RhythmBar"
 import { SidePanel } from "./components/SidePanel"
 import { StockDrawer } from "./components/StockDrawer"
 import { StockTable } from "./components/StockTable"
@@ -356,7 +357,8 @@ export default function App() {
       <main className="mx-auto max-w-[1680px] px-2 pb-4">
         <IndexStrip items={indices?.items || []} error={errors.indices} globalItems={globals} globalError={errors.global} />
         <BreadthBar data={breadth} error={errors.breadth} />
-        <div className="mt-1.5 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-8.75rem)] xl:grid-cols-[minmax(440px,0.9fr)_minmax(0,1.2fr)]">
+        <RhythmBar session={session} />
+        <div className="mt-1.5 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-13.25rem)] xl:grid-cols-[minmax(440px,0.9fr)_minmax(0,1.2fr)]">
           <div className="flex h-full min-h-0 flex-col gap-1.5">
           <div className="flex min-h-[220px] min-w-0 flex-1 flex-col">
           <BoardTable

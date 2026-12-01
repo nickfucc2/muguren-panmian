@@ -43,6 +43,7 @@ from app.parsers import (
     summarize_shenwan_board,
     tencent_symbol,
 )
+from app.rhythm import close_statuses, is_new_high, march_status, rhythm_action, wider_anchor
 from app.score import AdaptInput, compute_adapt
 from app.tape import Tape
 
@@ -85,6 +86,7 @@ class Hub:
         self.em_host: str | None = None
         self.board_meta: dict[str, dict] = {}
         self.sw_members: dict[str, tuple[float, list, bool]] = {}
+        self.ths_history: dict[str, tuple[float, list, list]] = {}
 
     async def aclose(self) -> None:
         await self.http.aclose()
@@ -117,6 +119,8 @@ def _headers(url: str) -> dict[str, str]:
         return {"Referer": "https://finance.sina.com.cn/"}
     if "gtimg.cn" in url or "qq.com" in url:
         return {"Referer": "https://finance.qq.com/"}
+    if "10jqka.com.cn" in url:
+        return {"Referer": "https://q.10jqka.com.cn/"}
     return {}
 
 
@@ -1053,6 +1057,226 @@ async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:
         "note": note,
         "source": limits.get("source") or "",
     }, stale
+
+
+def _ths_jsonp(text: str) -> dict:
+    start = text.find("(")
+    end = text.rfind(")")
+    if start < 0 or end <= start:
+        raise UpstreamError("同花顺", "指数返回无法解析")
+    try:
+        payload = json.loads(text[start + 1:end])
+    except json.JSONDecodeError as exc:
+        raise UpstreamError("同花顺", "指数返回无法解析") from exc
+    if not isinstance(payload, dict):
+        raise UpstreamError("同花顺", "指数返回无法解析")
+    return payload
+
+
+def _ths_bars(payload: dict) -> list[dict]:
+    rows = []
+    for piece in str(payload.get("data") or "").split(";"):
+        if not piece:
+            continue
+        parts = piece.split(",")
+        if len(parts) < 5:
+            continue
+        try:
+            high = float(parts[2])
+            low = float(parts[3])
+            close = float(parts[4])
+        except ValueError:
+            continue
+        if high <= 0 or low <= 0:
+            continue
+        rows.append({"date": parts[0], "high": high, "low": low, "close": close})
+    rows.sort(key=lambda row: row["date"])
+    uniq = {row["date"]: row for row in rows}
+    return [uniq[key] for key in sorted(uniq)]
+
+
+async def _ths_realhead(hub: Hub, code: str) -> dict:
+    text = await _request(hub, f"https://d.10jqka.com.cn/v6/realhead/48_{code}/last.js", None, 8, "同花顺")
+    items = _ths_jsonp(text).get("items") or {}
+    try:
+        price = float(items["10"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise UpstreamError("同花顺", f"{code} 未返回价格") from exc
+
+    def num(key: str) -> float | None:
+        try:
+            return float(items[key])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    return {"price": price, "prev_close": num("6"), "pct": num("199112")}
+
+
+async def _ths_history(hub: Hub, code: str, first_year: int) -> tuple[list[dict], list[int]]:
+    cached = hub.ths_history.get(code)
+    now = time.monotonic()
+    if cached and cached[1]:
+        fresh_for = 6 * 3600 if not cached[2] else 600
+        if now - cached[0] < fresh_for:
+            return cached[1], cached[2]
+    last_year = int(session_info()["now"][:4])
+
+    async def one(year: int) -> tuple[int, list[dict]]:
+        last: Exception | None = None
+        for _attempt in range(2):
+            try:
+                text = await _request(
+                    hub,
+                    f"https://d.10jqka.com.cn/v6/line/48_{code}/01/{year}.js",
+                    None,
+                    8,
+                    "同花顺",
+                )
+                return year, _ths_bars(_ths_jsonp(text))
+            except UpstreamError as exc:
+                last = exc
+        if last:
+            return year, []
+        return year, []
+
+    results = await asyncio.gather(*(one(year) for year in range(first_year, last_year + 1)))
+    missing = [year for year, bars in results if not bars]
+    ordered: dict[str, dict] = {}
+    for _year, bars in results:
+        for row in bars:
+            ordered[row["date"]] = row
+    rows = [ordered[key] for key in sorted(ordered)]
+    if not rows:
+        raise UpstreamError("同花顺", f"{code} 日K没有返回")
+    hub.ths_history[code] = (now, rows, missing)
+    return rows, missing
+
+
+def _prior_high(bars: list[dict]) -> tuple[float, str] | None:
+    if not bars:
+        return None
+    top = max(bars, key=lambda row: row["high"])
+    return float(top["high"]), str(top["date"])
+
+
+def _judge_index(bars: list[dict], price: float, missing: list[int], use_last_close: bool) -> dict:
+    if use_last_close:
+        if len(bars) < 2:
+            raise UpstreamError("同花顺", "日K不够，无法判断")
+        history = bars[:-1]
+        price = float(bars[-1]["close"])
+        statuses = close_statuses(bars)
+        prev_retreat = statuses[-2] == "撤军" if len(statuses) >= 2 else False
+    else:
+        history = [row for row in bars if True]
+        if len(history) < 1:
+            raise UpstreamError("同花顺", "日K不够，无法判断")
+        statuses = close_statuses(history)
+        prev_retreat = statuses[-1] == "撤军" if statuses else False
+    anchor = wider_anchor(history if not use_last_close else bars[:-1])
+    if anchor is None:
+        raise UpstreamError("同花顺", "没有锚定区间")
+    status, blocked = march_status(price, anchor[0], anchor[1], prev_retreat)
+    prior = _prior_high(history if not use_last_close else bars[:-1])
+    prior_high = prior[0] if prior else None
+    prior_date = prior[1] if prior else None
+    fresh = is_new_high(price, prior_high)
+    if fresh is True and missing:
+        fresh = None
+    return {
+        "price": price,
+        "status": status,
+        "blocked": blocked,
+        "anchor_high": anchor[0],
+        "anchor_low": anchor[1],
+        "anchor_date": anchor[2],
+        "prev_retreat": prev_retreat,
+        "prior_high": prior_high,
+        "prior_high_date": prior_date,
+        "new_high": fresh,
+        "missing_years": missing,
+    }
+
+
+async def get_rhythm(hub: Hub) -> tuple[dict, bool]:
+    info = session_info()
+
+    async def factory():
+        phase = info["phase"]
+        use_last_close = phase in {"pre", "weekend"}
+        full_bars, full_missing = await _ths_history(hub, "883957", 2018)
+        first_bars, first_missing = await _ths_history(hub, "883994", 2022)
+        today = info["now"][:10].replace("-", "")
+        full_done = [row for row in full_bars if row["date"] < today] or full_bars
+        first_done = [row for row in first_bars if row["date"] < today] or first_bars
+        if use_last_close:
+            full_live = {"price": full_done[-1]["close"], "pct": None}
+            first_live = {"price": first_done[-1]["close"], "pct": None}
+        else:
+            full_live, first_live = await asyncio.gather(
+                _ths_realhead(hub, "883957"),
+                _ths_realhead(hub, "883994"),
+            )
+        full = _judge_index(full_done, full_live["price"], full_missing, use_last_close)
+        first = _judge_index(first_done, first_live["price"], first_missing, use_last_close)
+        action = rhythm_action(full["status"], first["new_high"])
+
+        def change(price: float, prev: float | None, quoted: float | None) -> float | None:
+            if quoted is not None:
+                return quoted
+            if not prev:
+                return None
+            return (price - prev) / prev * 100
+
+        if use_last_close:
+            full_prev = full_done[-2]["close"] if len(full_done) > 1 else None
+            first_prev = first_done[-2]["close"] if len(first_done) > 1 else None
+        else:
+            full_prev = full_done[-1]["close"] if full_done else None
+            first_prev = first_done[-1]["close"] if first_done else None
+        full_pct = change(full["price"], full_prev, full_live.get("pct"))
+        first_pct = change(first["price"], first_prev, first_live.get("pct"))
+        note = "全A最新价高于锚高为进军，低于锚低为撤军，落在区间里为震荡。撤军次日即使站上锚高，也先记震荡。首板最新价超过此前全部日K最高价才算新高。"
+        if use_last_close:
+            note = "还没开盘，这是上一交易日收盘的节奏。" + note
+        if full["blocked"]:
+            note = "全A最新价已经站上锚高，但前一交易日收盘是撤军，所以先记震荡。" + note
+        if first["new_high"] is None:
+            note = "首板有年份的日K没取到，最新价又高于已有最高价，这一轮不确认新高。" + note
+        elif first["missing_years"] and first["new_high"] is False:
+            note = "首板日K有缺，但最新价没有超过已取到的最高价，所以不是新高。" + note
+        return {
+            "as_of": "上一交易日收盘" if use_last_close else "最新价",
+            "phase": phase,
+            "march": full["status"],
+            "new_high": first["new_high"],
+            "action": action,
+            "blocked": full["blocked"],
+            "full_a": {
+                "code": "883957",
+                "name": "同花顺全A",
+                "price": full["price"],
+                "pct": full_pct,
+                "anchor_high": full["anchor_high"],
+                "anchor_low": full["anchor_low"],
+                "anchor_date": full["anchor_date"],
+            },
+            "first_board": {
+                "code": "883994",
+                "name": "昨日打首板",
+                "price": first["price"],
+                "pct": first_pct,
+                "prior_high": first["prior_high"],
+                "prior_high_date": first["prior_high_date"],
+                "new_high": first["new_high"],
+                "missing_years": first["missing_years"],
+            },
+            "source": "同花顺",
+            "note": note,
+        }
+
+    ttl = 15 if info["active"] else 120
+    return await hub.store.fetch("rhythm", ttl, factory, stale=600)
 
 
 async def get_flow(hub: Hub, kind: str) -> tuple[dict, bool]:
