@@ -42,6 +42,7 @@ export default function App() {
   const [stale, setStale] = useState(false)
   const [errors, setErrors] = useState({ indices: "", global: "", breadth: "", boards: "", stocks: "" })
   const [stockLoading, setStockLoading] = useState(false)
+  const [focusCode, setFocusCode] = useState<string | null>(null)
   const listKey = useRef("")
   const indexEvery = session?.polls.indices
   const boardEvery = session?.polls.boards
@@ -377,9 +378,27 @@ export default function App() {
           setQuery("")
           setHits([])
           if (hit.type === "stock") {
+            if (hit.board_id && hit.board_name) {
+              setMode("board")
+              setKind(hit.board_kind === "concept" ? "concept" : "industry")
+              setLevel2Parent(null)
+              setLevel2Boards([])
+              setLevel2Error("")
+              setSelection({
+                id: hit.board_id,
+                name: hit.board_name,
+                kind: hit.board_kind === "concept" ? "concept" : "industry",
+                pinned: true,
+              })
+              setFocusCode(hit.code)
+              setDrawer(null)
+              return
+            }
+            setFocusCode(null)
             setDrawer({ code: hit.code, name: hit.name })
             return
           }
+          setFocusCode(null)
           setMode("board")
           setKind(hit.kind)
           setLevel2Parent(null)
@@ -433,6 +452,7 @@ export default function App() {
               setLevel2Error("")
             }}
             onSelect={(board) => {
+              setFocusCode(null)
               setMode("board")
               setKind(board.kind)
               setSelection({ id: board.id, name: board.name, kind: board.kind })
@@ -475,6 +495,7 @@ export default function App() {
           onToggleStar={toggleStar}
           onExplain={() => setShowSpec(true)}
           onSelectLevel3={(id, name) => {
+            setFocusCode(null)
             setMode("board")
             setKind("industry")
             setLevel2Parent(null)
@@ -482,6 +503,8 @@ export default function App() {
             setLevel2Error("")
             setSelection({ id, name, kind: "industry", pinned: true })
           }}
+          focusCode={focusCode}
+          onFocused={(code) => setFocusCode((current) => (current === code ? null : current))}
         />
         </div>
           </div>

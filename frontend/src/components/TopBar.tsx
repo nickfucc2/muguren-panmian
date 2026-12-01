@@ -51,8 +51,13 @@ export function TopBar({
                     className="flex w-full items-center justify-between gap-3 px-3 py-1.5 text-left text-sm hover:bg-panel-2"
                     onClick={() => onPick(hit)}
                   >
-                    <span>{hit.name}</span>
-                    <span className="num text-[11px] text-muted">
+                    <span className="min-w-0">
+                      <span className="block truncate">{hit.name}</span>
+                      {hit.type === "stock" && hit.board_path && (
+                        <span className="block truncate text-[11px] text-muted">{hit.board_path}</span>
+                      )}
+                    </span>
+                    <span className="num shrink-0 text-[11px] text-muted">
                       {hit.type === "stock"
                         ? hit.code
                         : hit.path?.includes("申万一级")

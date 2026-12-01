@@ -2251,6 +2251,50 @@ async def _catalog(hub: Hub) -> list[dict]:
     return data
 
 
+async def _attach_stock_boards(hub: Hub, stocks: list[dict]) -> list[dict]:
+    """给搜索个股挂上可打开的申万板块，优先三级，其次一级。"""
+    if not stocks:
+        return stocks
+    try:
+        await get_boards(hub, "industry")
+    except UpstreamError:
+        return stocks
+    sw1_map = _code_to_sw1(hub)
+    families: set[str] = set()
+    for stock in stocks:
+        sw1 = sw1_map.get(stock.get("code") or "")
+        family = shenwan_family(sw1 or "")
+        if family:
+            families.add(family)
+    for family in families:
+        try:
+            await _shenwan_level3_by_code(hub, family)
+        except UpstreamError:
+            continue
+    enriched = []
+    for stock in stocks:
+        item = dict(stock)
+        code = item.get("code") or ""
+        sw3 = hub.sw3_map.get(code) if code else None
+        sw1 = sw1_map.get(code) if code else None
+        if sw3 and sw3.get("id"):
+            item["board_id"] = sw3["id"]
+            item["board_name"] = sw3.get("name") or sw3["id"]
+            item["board_kind"] = "industry"
+            item["board_path"] = f"申万三级 · {item['board_name']}"
+            if sw1:
+                item["parent_id"] = sw1
+                item["parent_name"] = (hub.board_meta.get(sw1) or {}).get("name") or ""
+        elif sw1:
+            meta = hub.board_meta.get(sw1) or {}
+            item["board_id"] = sw1
+            item["board_name"] = meta.get("name") or sw1
+            item["board_kind"] = "industry"
+            item["board_path"] = f"申万一级 · {item['board_name']}"
+        enriched.append(item)
+    return enriched
+
+
 async def search(hub: Hub, query: str) -> dict:
     text = (query or "").strip()
     if len(text) > 32:
@@ -2296,6 +2340,7 @@ async def search(hub: Hub, query: str) -> dict:
     if not stocks and CODE_RE.fullmatch(norm_code(text)):
         code = norm_code(text)
         stocks = [{"type": "stock", "code": code, "name": code, "pinyin": "", "market": market_of(code), "quote_id": ""}]
+    stocks = await _attach_stock_boards(hub, stocks)
     return {"items": boards + stocks}
 
 

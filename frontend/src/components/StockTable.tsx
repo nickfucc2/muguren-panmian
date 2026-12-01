@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import type { Stock, StockList } from "../types"
 import { amount, num, pct, toneClass, yi } from "../format"
 import { ScoreMark } from "./ScoreMark"
@@ -50,6 +50,8 @@ export function StockTable({
   onToggleStar,
   onExplain,
   onSelectLevel3,
+  focusCode,
+  onFocused,
 }: {
   mode: "board" | "market" | "watch"
   list: StockList | null
@@ -65,12 +67,16 @@ export function StockTable({
   onToggleStar: (code: string) => void
   onExplain: () => void
   onSelectLevel3?: (id: string, name: string) => void
+  focusCode?: string | null
+  onFocused?: (code: string) => void
 }) {
   const [sort, setSort] = useState<{ key: SortKey; dir: Dir }>({ key: "score", dir: "desc" })
   const [minPct, setMinPct] = useState("")
   const [minTurn, setMinTurn] = useState("")
   const [hideSt, setHideSt] = useState(false)
   const [localMarket, setLocalMarket] = useState<MarketFilter>("all")
+  const [flashCode, setFlashCode] = useState<string | null>(null)
+  const focusRef = useRef<HTMLTableRowElement | null>(null)
 
   const rows = useMemo(() => {
     const source = list?.items ?? []
@@ -99,6 +105,27 @@ export function StockTable({
     })
     return decorated
   }, [list, minPct, minTurn, hideSt, localMarket, mode, sort])
+
+  useEffect(() => {
+    if (!focusCode) return
+    setMinPct("")
+    setMinTurn("")
+    setHideSt(false)
+    setLocalMarket("all")
+  }, [focusCode])
+
+  useEffect(() => {
+    if (!focusCode) return
+    if (!rows.some((row) => row.code === focusCode)) return
+    setFlashCode(focusCode)
+    const node = focusRef.current
+    if (node) node.scrollIntoView({ block: "center", behavior: "smooth" })
+    const timer = window.setTimeout(() => {
+      setFlashCode((current) => (current === focusCode ? null : current))
+      onFocused?.(focusCode)
+    }, 4500)
+    return () => window.clearTimeout(timer)
+  }, [focusCode, rows, onFocused])
 
   function toggle(key: SortKey) {
     setSort((current) => {
@@ -188,7 +215,12 @@ export function StockTable({
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.code} className="cursor-pointer border-t border-line/70 hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
+              <tr
+                key={row.code}
+                ref={row.code === flashCode || row.code === focusCode ? focusRef : undefined}
+                className={`cursor-pointer border-t border-line/70 hover:bg-panel-2 ${row.code === flashCode ? "bg-gold/15 ring-1 ring-inset ring-gold/40" : ""}`}
+                onClick={() => onOpen(row.code, row.name)}
+              >
                 <td>
                   <button
                     type="button"

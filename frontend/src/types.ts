@@ -355,7 +355,20 @@ export interface Spec {
 
 export type SearchHit =
   | { type: "board"; id: string; name: string; kind: "industry" | "concept"; path: string }
-  | { type: "stock"; code: string; name: string; market: string; pinyin: string; quote_id: string }
+  | {
+      type: "stock"
+      code: string
+      name: string
+      market: string
+      pinyin: string
+      quote_id: string
+      board_id?: string
+      board_name?: string
+      board_kind?: "industry" | "concept"
+      board_path?: string
+      parent_id?: string
+      parent_name?: string
+    }
 
 export interface Selection {
   id: string
