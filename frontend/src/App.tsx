@@ -224,6 +224,8 @@ export default function App() {
   useEffect(() => {
     if (mode !== "board" || boards.length === 0) return
     if (boards.some((item) => item.kind !== kind)) return
+    // 搜索 / 申万三级等钉住的选择不在左侧榜里，不要改回涨幅第一。
+    if (selection?.pinned) return
     // 二级行不在一级榜里。不要因为选不中而改回涨幅第一的一级板块。
     if (level2Parent && kind === "industry") {
       if (selection?.id === level2Parent.id) return
@@ -380,6 +382,9 @@ export default function App() {
           }
           setMode("board")
           setKind(hit.kind)
+          setLevel2Parent(null)
+          setLevel2Boards([])
+          setLevel2Error("")
           setSelection({ id: hit.id, name: hit.name, kind: hit.kind, pinned: true })
         }}
       />
