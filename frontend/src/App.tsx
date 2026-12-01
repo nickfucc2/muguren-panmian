@@ -358,7 +358,7 @@ export default function App() {
         <IndexStrip items={indices?.items || []} error={errors.indices} globalItems={globals} globalError={errors.global} />
         <BreadthBar data={breadth} error={errors.breadth} />
         <RhythmBar session={session} />
-        <div className="mt-1.5 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-13.25rem)] xl:grid-cols-[minmax(440px,0.9fr)_minmax(0,1.2fr)]">
+        <div className="mt-1.5 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-11.75rem)] xl:grid-cols-[minmax(440px,0.9fr)_minmax(0,1.2fr)]">
           <div className="flex h-full min-h-0 flex-col gap-1.5">
           <div className="flex min-h-[220px] min-w-0 flex-1 flex-col">
           <BoardTable
