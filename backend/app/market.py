@@ -1756,19 +1756,70 @@ async def get_rhythm(hub: Hub) -> tuple[dict, bool]:
     return await hub.store.fetch("rhythm", ttl, factory, stale=600)
 
 
-async def get_flow(hub: Hub, kind: str) -> tuple[dict, bool]:
+async def get_flow(hub: Hub, kind: str, node: str | None = None) -> tuple[dict, bool]:
     info = session_info()
-    if kind not in {"industry", "concept", "stock"}:
+    if kind not in {"board", "industry", "concept", "stock"}:
         raise UpstreamError("参数", "资金类型不正确")
+    node = clean_node(node) if node else None
+    if kind == "board" and not node:
+        return {
+            "kind": "board",
+            "node": None,
+            "name": None,
+            "total_amount": None,
+            "items": [],
+            "source": "",
+            "note": "先在左侧点一个申万或概念板块，这里按该板块成分成交额给出 TOP。公开主力净流入对申万成分不可用，净流入列留空。",
+        }, False
 
     async def factory():
+        if kind == "board":
+            stocks, _stale = await get_stock_list(hub, node=node, codes=None, scope="board")
+            rows = list(stocks.get("items") or [])
+            amounts = [row["amount"] for row in rows if isinstance(row.get("amount"), (int, float))]
+            total_amount = sum(amounts) if amounts else None
+            ranked = sorted(
+                (row for row in rows if row.get("amount") is not None),
+                key=lambda item: item["amount"],
+                reverse=True,
+            )[:10]
+            items = []
+            for index, row in enumerate(ranked, start=1):
+                items.append({
+                    "code": row.get("code"),
+                    "name": row.get("name"),
+                    "pct": row.get("pct"),
+                    "amount": row.get("amount"),
+                    "net": None,
+                    "rank": index,
+                    "score": row.get("score"),
+                })
+            board_name = stocks.get("name") or (hub.board_meta.get(node or "") or {}).get("name") or node
+            note = (
+                f"当前板块「{board_name}」成分按成交额 TOP {len(items)}。"
+                "公开源没有稳定的板块内主力净流入，净流入列留空，不编数字。"
+            )
+            if stocks.get("truncated"):
+                note = "成分未取全，总成交额和 TOP 可能少计。" + note
+            return {
+                "kind": "board",
+                "node": node,
+                "name": board_name,
+                "total_amount": total_amount,
+                "items": items,
+                "source": stocks.get("source") or "板块成分成交额",
+                "note": note,
+            }
         if kind == "industry":
             boards, _stale = await get_boards(hub, "industry")
             return {
                 "kind": kind,
+                "node": None,
+                "name": None,
+                "total_amount": None,
                 "source": boards.get("source") or SHENWAN_LEVEL1_SOURCE,
                 "items": boards["items"],
-                "note": "这是申万2021一级。公开资金净额没有按申万分类，净额留空，排序用成分涨幅。",
+                "note": "这是申万2021一级全局榜。公开资金净额没有按申万分类，净额留空，排序用成分涨幅。",
             }
         if kind == "stock":
             try:
@@ -1794,7 +1845,15 @@ async def get_flow(hub: Hub, kind: str) -> tuple[dict, bool]:
                 raise UpstreamError("东方财富资金流", "个股资金排行暂时不可用") from exc
             if not rows:
                 raise UpstreamError("东方财富资金流", "个股资金排行暂时不可用")
-            return {"kind": kind, "source": "东方财富资金流", "items": rows, "note": "按主力净流入排序的前 40 只。"}
+            return {
+                "kind": kind,
+                "node": None,
+                "name": None,
+                "total_amount": None,
+                "source": "东方财富资金流",
+                "items": rows,
+                "note": "全市场按主力净流入排序的前 40 只，不是当前板块。",
+            }
         fenlei = "0" if kind == "industry" else "1"
         rows = await _flow_pages(hub, fenlei)
         if kind == "concept":
@@ -1804,13 +1863,17 @@ async def get_flow(hub: Hub, kind: str) -> tuple[dict, bool]:
             _remember_board(hub, {**row, "kind": "industry" if kind == "industry" else "concept", "source": "新浪资金流"})
         return {
             "kind": kind,
+            "node": None,
+            "name": None,
+            "total_amount": None,
             "source": "新浪资金流",
             "items": rows,
-            "note": "净额为新浪口径的资金净流入。",
+            "note": "概念全局资金净流入（新浪口径），不是当前板块成分。",
         }
 
     cooldown = 180 if kind == "stock" else 8
-    return await hub.store.fetch(f"flow-{kind}", ttl_for("heavy", info), factory, stale=900, fail_cooldown=cooldown)
+    cache_key = f"flow-{kind}:{node or '-'}" if kind == "board" else f"flow-{kind}"
+    return await hub.store.fetch(cache_key, ttl_for("heavy", info), factory, stale=900, fail_cooldown=cooldown)
 
 
 async def _quote_date(hub: Hub) -> str:

@@ -200,13 +200,13 @@ async def ladder(request: Request, node: str = Query("")):
 
 
 @app.get("/api/flow")
-async def flow(request: Request, kind: str = Query("industry")):
+async def flow(request: Request, kind: str = Query("board"), node: str = Query("")):
     try:
-        data, stale = await get_flow(hub_of(request), kind)
+        data, stale = await get_flow(hub_of(request), kind, node or None)
     except UpstreamError as exc:
         return fail(exc)
     items = data["items"]
-    if kind == "stock":
+    if kind in {"stock", "board"}:
         public = items
     else:
         public = [board_public(row) for row in items]

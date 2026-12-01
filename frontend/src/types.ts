@@ -247,11 +247,25 @@ export interface Limits {
   note: string
 }
 
+export interface FlowItem {
+  id?: string
+  code?: string
+  name: string
+  pct?: number | null
+  amount?: number | null
+  net?: number | null
+  rank?: number | null
+  score?: number | null
+}
+
 export interface Flow {
   kind: string
   source: string
-  items: Board[]
+  items: FlowItem[]
   note: string
+  node?: string | null
+  name?: string | null
+  total_amount?: number | null
 }
 
 export interface LhbRow {
