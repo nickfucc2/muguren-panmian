@@ -584,8 +584,8 @@ export function SidePanel({
               <div className="flex min-w-0 divide-x divide-line overflow-x-auto">
                 {(hot?.columns || [
                   { id: "eastmoney", name: "东财人气", note: "", items: [] },
-                  { id: "ths", name: "同花顺热股", note: "", items: [] },
-                  { id: "sina", name: "新浪成交额", note: "", items: [] },
+                  { id: "guba", name: "股吧热股", note: "", items: [] },
+                  { id: "ths", name: "同花顺热榜", note: "", items: [] },
                 ]).map((column) => (
                   <HotColumnList
                     key={column.id}
@@ -602,8 +602,8 @@ export function SidePanel({
                 <div className="grid grid-cols-[minmax(0,1.2fr)_repeat(3,2.2rem)_3.2rem] gap-1 border-b border-line px-2 py-1 text-[10px] text-muted">
                   <span>股票</span>
                   <span className="text-center">东财</span>
+                  <span className="text-center">股吧</span>
                   <span className="text-center">同花</span>
-                  <span className="text-center">新浪</span>
                   <span className="text-right">适配度</span>
                 </div>
                 <ul>
@@ -619,8 +619,8 @@ export function SidePanel({
                           <span className={`num text-[11px] ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
                         </span>
                         <span className="num text-center text-[11px] text-muted">{row.eastmoney ?? "—"}</span>
+                        <span className="num text-center text-[11px] text-muted">{row.guba ?? "—"}</span>
                         <span className="num text-center text-[11px] text-muted">{row.ths ?? "—"}</span>
-                        <span className="num text-center text-[11px] text-muted">{row.sina ?? "—"}</span>
                         <span className="justify-self-end"><ScoreMark adapt={row.adapt} /></span>
                       </button>
                     </li>

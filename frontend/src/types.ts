@@ -332,8 +332,8 @@ export interface HotMerged {
   name: string
   pct?: number | null
   eastmoney?: number | null
+  guba?: number | null
   ths?: number | null
-  sina?: number | null
   hit: number
   score?: number | null
   adapt?: Adapt | null

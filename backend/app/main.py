@@ -232,7 +232,7 @@ async def hot(request: Request, node: str = Query("")):
         data, stale = await get_hot(hub_of(request), node or None)
     except UpstreamError as exc:
         return fail(exc)
-    return ok(data, stale, "东财人气 + 同花顺热股 + 新浪成交额")
+    return ok(data, stale, "东财人气 + 股吧热股 + 同花顺热榜")
 
 
 @app.get("/api/search")

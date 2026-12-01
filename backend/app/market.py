@@ -2041,11 +2041,11 @@ async def _hot_ths(hub: Hub, limit: int = HOT_LIMIT) -> dict:
         "https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock",
         {"stock_type": "a", "type": "hour", "list_type": "normal"},
         12,
-        "同花顺热股",
+        "同花顺热榜",
     )
     stock_list = ((payload.get("data") or {}).get("stock_list") if isinstance(payload, dict) else None) or []
     if not isinstance(stock_list, list) or not stock_list:
-        raise UpstreamError("同花顺热股", "热股榜是空的")
+        raise UpstreamError("同花顺热榜", "热股榜是空的")
     items = []
     for index, row in enumerate(stock_list[:limit], start=1):
         if not isinstance(row, dict):
@@ -2067,55 +2067,59 @@ async def _hot_ths(hub: Hub, limit: int = HOT_LIMIT) -> dict:
             "pct": fnum(row.get("rise_and_fall")),
         })
     if not items:
-        raise UpstreamError("同花顺热股", "热股榜没有有效代码")
+        raise UpstreamError("同花顺热榜", "热股榜没有有效代码")
     return {
         "id": "ths",
-        "name": "同花顺热股",
+        "name": "同花顺热榜",
         "note": "同花顺公开热股小时榜。旁注来自接口自带的 analyse 摘要，不是本站编写。",
         "items": items,
     }
 
 
-async def _hot_sina(hub: Hub, limit: int = HOT_LIMIT) -> dict:
-    payload = await _json(
+async def _hot_guba(hub: Hub, limit: int = HOT_LIMIT) -> dict:
+    """股吧热股：东财股吧人气飙升榜（与人气榜同站，按热度较昨日上升排序）。"""
+    payload = await _json_post(
         hub,
-        "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
+        "https://emappdata.eastmoney.com/stockrank/getAllHisRcList",
         {
-            "page": 1,
-            "num": limit,
-            "sort": "amount",
-            "asc": 0,
-            "node": "hs_a",
-            "symbol": "",
-            "_s_r_a": "page",
+            "appId": "appId01",
+            "globalId": "786e4c21-70dc-435a-93bb-38",
+            "marketType": "",
+            "pageNo": 1,
+            "pageSize": limit,
         },
-        10,
-        "新浪成交额",
+        8,
+        "股吧热股",
     )
-    if not isinstance(payload, list) or not payload:
-        raise UpstreamError("新浪成交额", "成交额榜是空的")
+    rows = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise UpstreamError("股吧热股", "股吧飙升榜是空的")
     items = []
-    for index, row in enumerate(payload[:limit], start=1):
+    for row in rows[:limit]:
         if not isinstance(row, dict):
             continue
-        code = norm_code(row.get("code") or row.get("symbol"))
+        code = norm_code(row.get("sc"))
         if not code:
             continue
-        amount = fnum(row.get("amount"))
+        soar = fnum(row.get("hrc"))
+        rank = row.get("hrcrk")
+        try:
+            rank_n = int(rank) if rank is not None else len(items) + 1
+        except (TypeError, ValueError):
+            rank_n = len(items) + 1
         items.append({
-            "rank": index,
+            "rank": rank_n,
             "code": code,
-            "name": str(row.get("name") or ""),
-            "heat": amount,
-            "hint": f"成交额 {amount / 1e8:.2f} 亿" if amount is not None else None,
-            "pct": fnum(row.get("changepercent")),
+            "name": "",
+            "heat": soar,
+            "hint": f"飙升值 {int(soar)}" if soar is not None else "股吧热度飙升",
         })
     if not items:
-        raise UpstreamError("新浪成交额", "成交额榜没有有效代码")
+        raise UpstreamError("股吧热股", "股吧飙升榜没有有效代码")
     return {
-        "id": "sina",
-        "name": "新浪成交额",
-        "note": "新浪沪深 A 股按成交额排序前排，反映资金堆叠，不是荐股。",
+        "id": "guba",
+        "name": "股吧热股",
+        "note": "东方财富股吧人气飙升榜公开接口，按较昨日热度上升排序，不是成交额榜。",
         "items": items,
     }
 
@@ -2145,15 +2149,15 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
         columns_raw: list[dict] = []
         for loader, label in (
             (_hot_eastmoney, "东财人气"),
-            (_hot_ths, "同花顺热股"),
-            (_hot_sina, "新浪成交额"),
+            (_hot_guba, "股吧热股"),
+            (_hot_ths, "同花顺热榜"),
         ):
             try:
                 columns_raw.append(await loader(hub))
             except UpstreamError as exc:
                 errors.append(f"{label}：{exc}")
                 columns_raw.append({
-                    "id": {"东财人气": "eastmoney", "同花顺热股": "ths", "新浪成交额": "sina"}.get(label, label),
+                    "id": {"东财人气": "eastmoney", "股吧热股": "guba", "同花顺热榜": "ths"}.get(label, label),
                     "name": label,
                     "note": str(exc),
                     "items": [],
@@ -2191,16 +2195,16 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
         for code in codes:
             row = scored_map.get(code) or {}
             em = ranks.get("eastmoney", {}).get(code)
+            guba = ranks.get("guba", {}).get(code)
             ths = ranks.get("ths", {}).get(code)
-            sina = ranks.get("sina", {}).get(code)
-            hit = sum(1 for value in (em, ths, sina) if value is not None)
+            hit = sum(1 for value in (em, guba, ths) if value is not None)
             merged.append({
                 "code": code,
                 "name": row.get("name") or code,
                 "pct": row.get("pct"),
                 "eastmoney": em,
+                "guba": guba,
                 "ths": ths,
-                "sina": sina,
                 "hit": hit,
                 "score": row.get("score"),
                 "adapt": row.get("adapt"),
@@ -2211,12 +2215,13 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
             "columns": columns,
             "merged": merged,
             "errors": errors,
-            "note": "三列分别是东财人气、同花顺热股、新浪成交额公开榜；右侧适配度是胜赢算法，按当前板块或申万一级对齐。不是荐股。",
+            "note": "三列分别是东财人气榜、股吧热股（飙升）、同花顺热榜；右侧适配度是胜赢算法，按当前板块或申万一级对齐。不是荐股。",
             "node": preferred or None,
         }
 
+    # 换源后换缓存键，避免旧新浪列残留
     ttl = 30 if info["active"] else ttl_for("heavy", info)
-    return await hub.store.fetch(cache_key, ttl, factory, stale=300)
+    return await hub.store.fetch(f"{cache_key}:v2", ttl, factory, stale=300)
 
 
 async def _catalog(hub: Hub) -> list[dict]:
