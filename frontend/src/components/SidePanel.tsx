@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
-import type { BoardLadder, Flow, Lhb, LimitRow, Limits, Move, Recap, Session, Unusual } from "../types"
+import type { BoardLadder, Flow, Lhb, LimitReview, LimitRow, Limits, Move, Recap, Session, Unusual } from "../types"
 
 const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "复盘"] as const
 type Tab = (typeof TABS)[number]
@@ -17,11 +17,68 @@ function MoveList({ items, onOpen }: { items: Move[]; onOpen: (code: string, nam
             <span className="w-16 shrink-0 text-gold">{item.kind}</span>
             <span className="truncate">{item.name}</span>
             <span className="ml-auto truncate text-[11px] text-muted">{item.detail}</span>
+            {item.strength != null && <span className="num shrink-0 text-[11px] text-muted" title="强度">强度 {Math.round(item.strength)}</span>}
             {item.pct != null && <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span>}
           </button>
         </li>
       ))}
     </ul>
+  )
+}
+
+function ReviewBlock({ review, onOpen }: { review: LimitReview | undefined; onOpen: (code: string, name: string) => void }) {
+  if (!review) return null
+  return (
+    <div className="space-y-3 border-t border-line px-2 py-2">
+      <div>
+        <p className="mb-1 text-[12px] text-paper">连板高度</p>
+        <ul className="space-y-1 text-[12px]">
+          {(review.by_height || []).map((row) => (
+            <li key={row.label || row.key} className="text-muted">
+              <span className="text-paper">{row.label}</span> · {row.count ?? row.stocks?.length ?? 0} 只
+              <span className="ml-1 text-muted/80">
+                {(row.stocks || []).slice(0, 6).map((stock) => stock.name).join("、") || "—"}
+              </span>
+            </li>
+          ))}
+          {(review.by_height || []).length === 0 && <li className="text-muted">暂无高度分布</li>}
+        </ul>
+      </div>
+      <div>
+        <p className="mb-1 text-[12px] text-paper">涨停板块分布</p>
+        <ul className="space-y-1 text-[12px]">
+          {(review.by_industry || []).slice(0, 12).map((row) => (
+            <li key={row.name} className="text-muted">
+              <span className="text-paper">{row.name}</span> · {row.count} 只
+              <span className="ml-1 text-muted/80">
+                {row.stocks.slice(0, 4).map((stock) => stock.name).join("、") || "—"}
+              </span>
+            </li>
+          ))}
+          {(review.by_industry || []).length === 0 && <li className="text-muted">暂无板块分布</li>}
+        </ul>
+      </div>
+      <div>
+        <p className="mb-1 text-[12px] text-paper">首封时间</p>
+        <ul>
+          {(review.by_time || []).slice(0, 24).map((row) => (
+            <li key={`${row.code}-${row.first_time}`}>
+              <button
+                type="button"
+                className="flex w-full items-center gap-2 border-t border-line/50 px-0.5 py-1 text-left text-[12px] hover:bg-panel-2"
+                onClick={() => onOpen(row.code, row.name)}
+              >
+                <span className="num w-12 shrink-0 text-muted">{row.first_time || "—"}</span>
+                <span className="min-w-0 flex-1 truncate text-paper">{row.name}</span>
+                <span className="shrink-0 text-gold">{row.boards ? `${row.boards}板` : "—"}</span>
+                <span className="w-16 shrink-0 truncate text-right text-muted">{row.industry || "—"}</span>
+              </button>
+            </li>
+          ))}
+          {(review.by_time || []).length === 0 && <li className="py-2 text-[12px] text-muted">暂无首封时间</li>}
+        </ul>
+      </div>
+    </div>
   )
 }
 
@@ -50,11 +107,13 @@ export function SidePanel({
   const [limitsError, setLimitsError] = useState("")
   const [lhbError, setLhbError] = useState("")
   const [unusualError, setUnusualError] = useState("")
+  const [unusualScope, setUnusualScope] = useState<"market" | "board">("market")
   const [flowError, setFlowError] = useState("")
 
   const heavy = session?.polls.heavy
   const phase = session?.phase
   const recapReady = session?.recap_ready
+  const boardId = board?.id || ""
 
   useEffect(() => {
     if (!heavy) return
@@ -75,10 +134,14 @@ export function SidePanel({
           if (!dead) fail(err instanceof Error ? err.message : "加载失败")
         }
       }
+      const unusualPath =
+        unusualScope === "board" && boardId
+          ? `/api/unusual?node=${encodeURIComponent(boardId)}`
+          : "/api/unusual"
       await Promise.all([
         take<Limits>("/api/limits", setLimits, setLimitsError),
         take<Lhb>("/api/lhb", setLhb, setLhbError),
-        take<Unusual>("/api/unusual", setUnusual, setUnusualError),
+        take<Unusual>(unusualPath, setUnusual, setUnusualError),
       ])
       if (!dead) timer = window.setTimeout(run, heavy * 1000)
     }
@@ -87,9 +150,7 @@ export function SidePanel({
       dead = true
       window.clearTimeout(timer)
     }
-  }, [heavy, phase])
-
-  const boardId = board?.id || ""
+  }, [heavy, phase, unusualScope, boardId])
   useEffect(() => {
     if (!heavy || tab !== "梯队" || ladderScope !== "board" || !boardId) return
     let dead = false
@@ -369,34 +430,59 @@ export function SidePanel({
         )}
         {tab === "精灵" && (
           <div>
+            <div className="flex flex-wrap items-center gap-1 px-2 py-1 text-[12px]">
+              {([
+                ["market", "全市场"],
+                ["board", "板块内"],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`rounded px-2 py-0.5 ${unusualScope === id ? "bg-ink text-paper" : "text-muted"}`}
+                  onClick={() => setUnusualScope(id)}
+                >
+                  {label}
+                </button>
+              ))}
+              {unusualScope === "board" && (
+                <span className="text-[11px] text-muted">
+                  {board ? `当前：${board.name}` : "先在左侧点一个板块"}
+                </span>
+              )}
+            </div>
             {unusualError && <p className="px-3 py-2 text-[12px] text-up">{unusualError}</p>}
             <p className="px-3 py-2 text-[11px] leading-5 text-muted">{unusual?.live_note}</p>
-            <div className="px-3 text-[12px] text-gold">刚刚</div>
+            <div className="px-3 text-[12px] text-gold">刚刚 · 已按强度去重排序</div>
             <MoveList items={unusual?.live || []} onOpen={onOpen} />
             <p className="px-3 py-2 text-[11px] leading-5 text-muted">{unusual?.scan_note}</p>
-            <div className="px-3 text-[12px] text-gold">{unusual?.mode === "live" ? "当前扫描" : "收盘扫描"}</div>
+            <div className="px-3 text-[12px] text-gold">{unusual?.mode === "live" ? "当前扫描" : "收盘扫描"} · 已降噪</div>
             <MoveList items={unusual?.scan || []} onOpen={onOpen} />
           </div>
         )}
         {tab === "复盘" && (
-          <div className="space-y-2 px-3 py-3 text-sm leading-6">
-            {!recapReady && <p className="text-muted">北京时间 15:00 后生成盘后复盘。交易时段请直接看涨跌家数和板块。</p>}
-            {recapReady && !recap?.ready && <p className="text-muted">{recap?.message || "复盘整理中"}</p>}
-            {recap?.ready && (
-              <>
-                <h3 className="text-base">{recap.title}</h3>
-                <p>{recap.text}</p>
-                <ul className="text-[13px] text-muted">
-                  {(recap.industries || []).map((item) => (
-                    <li key={item.name}>申万一级 {item.name} <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span> {item.leader_name ? `· ${item.leader_name}` : ""}</li>
-                  ))}
-                  {(recap.concepts || []).map((item) => (
-                    <li key={item.name}>概念 {item.name} <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span></li>
-                  ))}
-                </ul>
-                <p className="text-[11px] text-muted">{recap.source}</p>
-              </>
-            )}
+          <div className="space-y-2 text-sm leading-6">
+            <div className="space-y-2 px-3 py-3">
+              {!recapReady && <p className="text-muted">北京时间 15:00 后生成盘后复盘文字。涨停复盘表随时可看。</p>}
+              {recapReady && !recap?.ready && <p className="text-muted">{recap?.message || "复盘整理中"}</p>}
+              {recap?.ready && (
+                <>
+                  <h3 className="text-base">{recap.title}</h3>
+                  <p>{recap.text}</p>
+                  <ul className="text-[13px] text-muted">
+                    {(recap.industries || []).map((item) => (
+                      <li key={item.name}>申万一级 {item.name} <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span> {item.leader_name ? `· ${item.leader_name}` : ""}</li>
+                    ))}
+                    {(recap.concepts || []).map((item) => (
+                      <li key={item.name}>概念 {item.name} <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span></li>
+                    ))}
+                  </ul>
+                  <p className="text-[11px] text-muted">{recap.source}</p>
+                </>
+              )}
+            </div>
+            <div className="px-3 pb-1 text-[12px] text-gold">涨停复盘表</div>
+            <ReviewBlock review={recap?.review || limits?.review} onOpen={onOpen} />
+            {!recap?.review && !limits?.review && <p className="px-3 pb-3 text-[12px] text-muted">涨停池加载后会在这里展开高度、板块和首封时间。</p>}
           </div>
         )}
       </div>

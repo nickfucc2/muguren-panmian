@@ -49,6 +49,7 @@ export function StockTable({
   onOpen,
   onToggleStar,
   onExplain,
+  onSelectLevel3,
 }: {
   mode: "board" | "market" | "watch"
   list: StockList | null
@@ -63,6 +64,7 @@ export function StockTable({
   onOpen: (code: string, name: string) => void
   onToggleStar: (code: string) => void
   onExplain: () => void
+  onSelectLevel3?: (id: string, name: string) => void
 }) {
   const [sort, setSort] = useState<{ key: SortKey; dir: Dir }>({ key: "score", dir: "desc" })
   const [minPct, setMinPct] = useState("")
@@ -213,7 +215,23 @@ export function StockTable({
                 <td className="num">{amount(row.amount)}</td>
                 <td className="num">{row.amount_rank ?? "—"}</td>
                 <td className="text-gold">{row.limit_text || "—"}</td>
-                <td className="text-muted">{row.industry_name || "—"}</td>
+                <td className="text-muted">
+                  {row.industry_name && row.industry_id && onSelectLevel3 ? (
+                    <button
+                      type="button"
+                      className="text-left text-paper underline-offset-2 hover:underline"
+                      title="打开这个申万三级成分"
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        onSelectLevel3(row.industry_id!, row.industry_name)
+                      }}
+                    >
+                      {row.industry_name}
+                    </button>
+                  ) : (
+                    row.industry_name || "—"
+                  )}
+                </td>
               </tr>
             ))}
             {rows.length === 0 && (

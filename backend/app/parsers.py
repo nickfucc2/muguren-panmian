@@ -710,20 +710,21 @@ def parse_ths_concept_stocks(html: str) -> tuple[list[dict], int]:
     """同花顺概念成分股分页表。返回 (成分, 总页数)。"""
     rows = []
     seen = set()
-    for code, name in re.findall(
-        r"<tr>\s*<td[^>]*>\d+</td>\s*<td[^>]*>\s*<a[^>]*>(\d{6})</a>\s*</td>\s*<td[^>]*>\s*<a[^>]*>([^<]+)</a>",
+    for match in re.finditer(
+        r"<tr>\s*<td[^>]*>\d+</td>\s*<td[^>]*>\s*<a[^>]*>(\d{6})</a>\s*</td>\s*<td[^>]*>\s*<a[^>]*>([^<]+)</a>\s*</td>\s*<td[^>]*>[^<]*</td>\s*<td[^>]*>([^<]*)</td>",
         html,
         re.I,
     ):
+        code, name, pct_text = match.group(1), match.group(2).strip(), match.group(3)
         if code in seen:
             continue
         seen.add(code)
         rows.append({
             "code": code,
-            "name": name.strip(),
+            "name": name,
             "symbol": "",
             "price": None,
-            "pct": None,
+            "pct": fnum(pct_text),
             "change": None,
             "open": None,
             "high": None,
@@ -740,10 +741,142 @@ def parse_ths_concept_stocks(html: str) -> tuple[list[dict], int]:
             "market": market_of(code),
             "st": is_st_name(name),
         })
+    if not rows:
+        for code, name in re.findall(
+            r"<tr>\s*<td[^>]*>\d+</td>\s*<td[^>]*>\s*<a[^>]*>(\d{6})</a>\s*</td>\s*<td[^>]*>\s*<a[^>]*>([^<]+)</a>",
+            html,
+            re.I,
+        ):
+            if code in seen:
+                continue
+            seen.add(code)
+            rows.append({
+                "code": code,
+                "name": name.strip(),
+                "symbol": "",
+                "price": None,
+                "pct": None,
+                "change": None,
+                "open": None,
+                "high": None,
+                "low": None,
+                "prev_close": None,
+                "amount": None,
+                "turnover": None,
+                "float_mv": None,
+                "total_mv": None,
+                "amplitude": None,
+                "vs_open": None,
+                "volume_ratio": None,
+                "time": "",
+                "market": market_of(code),
+                "st": is_st_name(name),
+            })
     pages = [int(value) for value in re.findall(r'page="(\d+)"', html)]
     info = re.search(r"(\d+)\s*/\s*(\d+)", html)
     total_pages = int(info.group(2)) if info else (max(pages) if pages else 1)
     return rows, max(1, total_pages)
+
+
+MOVE_STRENGTH = {
+    "炸板": 100,
+    "涨停打开": 95,
+    "急速拉升": 80,
+    "快速下挫": 75,
+    "首次封板": 70,
+    "回封": 65,
+    "封板涨停": 60,
+    "放量": 50,
+    "高量比": 40,
+    "脱离涨停": 30,
+}
+
+
+def move_strength(item: dict) -> float:
+    base = MOVE_STRENGTH.get(str(item.get("kind") or ""), 10)
+    pct = item.get("pct")
+    boost = abs(pct) if isinstance(pct, (int, float)) else 0.0
+    return base + min(boost, 20)
+
+
+def dedupe_moves(items: list[dict]) -> list[dict]:
+    """同一股票只留强度最高的一条；强度相同留更晚出现的。"""
+    best: dict[str, dict] = {}
+    for item in items:
+        code = str(item.get("code") or "")
+        if not code:
+            continue
+        current = best.get(code)
+        if current is None or move_strength(item) >= move_strength(current):
+            best[code] = item
+    ranked = sorted(best.values(), key=move_strength, reverse=True)
+    return ranked
+
+
+def limit_review_tables(zt_rows: list[dict], ladder: list[dict]) -> dict:
+    """涨停复盘：按高度、按行业、按首次封板时间。"""
+    by_industry: dict[str, list[dict]] = {}
+    for row in zt_rows:
+        name = str(row.get("industry") or "未分类").strip() or "未分类"
+        by_industry.setdefault(name, []).append(row)
+    industry_groups = []
+    for name, stocks in by_industry.items():
+        ordered = sorted(
+            stocks,
+            key=lambda item: (-(item.get("boards") or 0), item.get("first_time") or "99:99"),
+        )
+        industry_groups.append({
+            "name": name,
+            "count": len(ordered),
+            "stocks": [
+                {
+                    "code": item.get("code"),
+                    "name": item.get("name"),
+                    "boards": item.get("boards"),
+                    "first_time": item.get("first_time"),
+                    "pct": item.get("pct"),
+                }
+                for item in ordered[:12]
+            ],
+        })
+    industry_groups.sort(key=lambda item: (-item["count"], item["name"]))
+    by_time = sorted(
+        zt_rows,
+        key=lambda item: (item.get("first_time") or "99:99", -(item.get("boards") or 0)),
+    )
+    return {
+        "by_height": [
+            {
+                "key": group.get("key"),
+                "label": group.get("label"),
+                "count": group.get("count"),
+                "stocks": [
+                    {
+                        "code": item.get("code"),
+                        "name": item.get("name"),
+                        "boards": item.get("boards"),
+                        "first_time": item.get("first_time"),
+                        "industry": item.get("industry"),
+                        "pct": item.get("pct"),
+                    }
+                    for item in (group.get("stocks") or [])[:12]
+                ],
+            }
+            for group in ladder
+        ],
+        "by_industry": industry_groups[:40],
+        "by_time": [
+            {
+                "code": item.get("code"),
+                "name": item.get("name"),
+                "boards": item.get("boards"),
+                "first_time": item.get("first_time"),
+                "industry": item.get("industry"),
+                "pct": item.get("pct"),
+            }
+            for item in by_time[:80]
+        ],
+    }
 
 
 def parse_node_catalog(payload) -> list[dict]:

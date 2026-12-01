@@ -258,7 +258,7 @@ export default function App() {
         return
       }
       const path = mode === "watch"
-        ? `/api/stocks?scope=codes&codes=${watchKey}`
+        ? `/api/stocks?scope=codes&codes=${watchKey}${boardId ? `&node=${encodeURIComponent(boardId)}` : ""}`
         : mode === "market"
           ? `/api/stocks?scope=market&node=${marketNode}`
           : `/api/stocks?scope=board&node=${boardId}`
@@ -343,7 +343,22 @@ export default function App() {
   const openedInBoard = Boolean(
     drawer && mode === "board" && visibleStocks?.items.some((row) => row.code === drawer.code),
   )
-  const drawerLeader = openedInBoard && visibleStocks?.leader_code ? visibleStocks.leader_code === drawer?.code : null
+  const drawerRow = drawer ? visibleStocks?.items.find((row) => row.code === drawer.code) : undefined
+  const drawerLeader = openedInBoard && visibleStocks?.leader_code
+    ? visibleStocks.leader_code === drawer?.code
+    : mode === "watch"
+      ? drawerRow?.compare_leader ?? null
+      : null
+  const drawerIndustryPct = openedInBoard
+    ? visibleStocks?.industry_pct ?? null
+    : mode === "watch"
+      ? drawerRow?.compare_pct ?? null
+      : null
+  const drawerIndustryName = openedInBoard
+    ? selection?.name || ""
+    : mode === "watch"
+      ? drawerRow?.compare_board || ""
+      : ""
 
   return (
     <div className="min-h-screen">
@@ -429,7 +444,11 @@ export default function App() {
           </div>
           <div className="flex h-full min-h-[420px] min-w-0 flex-col">
         {selection?.pinned && mode === "board" && !boards.some((board) => board.id === selection.id) && !level2Boards.some((board) => board.id === selection.id) && (
-          <p className="mb-1 text-[12px] text-muted">当前是搜索到的板块「{selection.name}」，不在左侧榜单里。</p>
+          <p className="mb-1 text-[12px] text-muted">
+            {selection.id.startsWith("sw3_")
+              ? `当前是申万三级「${selection.name}」，不在左侧一级/二级榜里。`
+              : `当前是搜索到的板块「${selection.name}」，不在左侧榜单里。`}
+          </p>
         )}
         <div className="flex min-h-0 flex-1 flex-col">
         <StockTable
@@ -450,6 +469,14 @@ export default function App() {
           onOpen={(code, name) => setDrawer({ code, name })}
           onToggleStar={toggleStar}
           onExplain={() => setShowSpec(true)}
+          onSelectLevel3={(id, name) => {
+            setMode("board")
+            setKind("industry")
+            setLevel2Parent(null)
+            setLevel2Boards([])
+            setLevel2Error("")
+            setSelection({ id, name, kind: "industry", pinned: true })
+          }}
         />
         </div>
           </div>
@@ -461,9 +488,9 @@ export default function App() {
           key={drawer.code}
           code={drawer.code}
           name={drawer.name}
-          industryPct={openedInBoard ? visibleStocks?.industry_pct ?? null : null}
+          industryPct={drawerIndustryPct}
           leader={drawerLeader}
-          industryName={openedInBoard ? selection?.name || "" : ""}
+          industryName={drawerIndustryName}
           starred={stars.includes(drawer.code)}
           onToggle={() => toggleStar(drawer.code)}
           onClose={() => setDrawer(null)}

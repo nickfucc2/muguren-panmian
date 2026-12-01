@@ -21,6 +21,9 @@ from app.parsers import (
     summarize_shenwan_board,
     parse_ths_concept_stocks,
     parse_ths_gn_section,
+    move_strength,
+    dedupe_moves,
+    limit_review_tables,
 )
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -410,3 +413,29 @@ def test_session_clock_on_a_known_monday():
     assert auction["phase"] == "auction" and auction["active"]
     assert morning["polls"]["indices"] == 4
     assert closed["polls"]["indices"] == 180
+
+
+def test_move_strength_and_dedupe():
+    weak = {"code": "000001", "kind": "放量", "pct": 2}
+    strong = {"code": "000001", "kind": "炸板", "pct": 9.9}
+    other = {"code": "600519", "kind": "高量比", "pct": 5}
+    assert move_strength(strong) > move_strength(weak)
+    ranked = dedupe_moves([weak, other, strong])
+    assert [row["code"] for row in ranked] == ["000001", "600519"]
+    assert ranked[0]["kind"] == "炸板"
+
+
+def test_limit_review_tables_group_height_industry_and_time():
+    zt = [
+        {"code": "1", "name": "甲", "boards": 2, "first_time": "09:35", "industry": "半导体", "pct": 10},
+        {"code": "2", "name": "乙", "boards": 1, "first_time": "09:31", "industry": "半导体", "pct": 10},
+        {"code": "3", "name": "丙", "boards": 1, "first_time": "10:02", "industry": "白酒", "pct": 10},
+    ]
+    ladder = [
+        {"key": "2", "label": "2板", "count": 1, "stocks": [zt[0]]},
+        {"key": "1", "label": "首板", "count": 2, "stocks": [zt[1], zt[2]]},
+    ]
+    review = limit_review_tables(zt, ladder)
+    assert [row["label"] for row in review["by_height"]] == ["2板", "首板"]
+    assert review["by_industry"][0]["name"] == "半导体" and review["by_industry"][0]["count"] == 2
+    assert [row["code"] for row in review["by_time"]] == ["2", "1", "3"]

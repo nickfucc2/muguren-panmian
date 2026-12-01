@@ -59,7 +59,7 @@ export function BoardTable({
             {drillParent
               ? `申万二级 · ${drillParent}`
               : kind === "concept"
-                ? "概念涨跌幅来自同花顺概念指数"
+                ? "涨跌家数来自同花顺概念指数；领涨与涨停抽样只补涨幅靠前一批"
                 : "行业榜是申万2021一级，点「二级」看更细的行业"}
           </span>
         </div>

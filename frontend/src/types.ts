@@ -111,10 +111,14 @@ export interface Stock {
   amount_rank: number | null
   limit_text: string | null
   industry_name: string
+  industry_id?: string
   market: string
   st: boolean
   score: number | null
   adapt: Adapt
+  compare_pct?: number | null
+  compare_board?: string | null
+  compare_leader?: boolean | null
   open: number | null
   high: number | null
   low: number | null
@@ -214,6 +218,21 @@ export interface BoardLadder {
   source: string
 }
 
+export interface LimitReviewStock {
+  code: string
+  name: string
+  boards?: number | null
+  first_time?: string | null
+  industry?: string | null
+  pct?: number | null
+}
+
+export interface LimitReview {
+  by_height: { key?: string; label?: string; count?: number; stocks: LimitReviewStock[] }[]
+  by_industry: { name: string; count: number; stocks: LimitReviewStock[] }[]
+  by_time: LimitReviewStock[]
+}
+
 export interface Limits {
   quote_date: string | null
   zt: LimitRow[]
@@ -223,6 +242,7 @@ export interface Limits {
   zb_total: number | null
   dt_total: number | null
   ladder: { key: string; label: string; count: number; stocks: LimitRow[] }[]
+  review?: LimitReview
   source: string
   note: string
 }
@@ -261,10 +281,13 @@ export interface Move {
   time: string
   live: boolean
   pct?: number | null
+  strength?: number | null
 }
 
 export interface Unusual {
   mode: string
+  scope?: "market" | "board"
+  node?: string | null
   live: Move[]
   live_note: string
   scan: Move[]
@@ -282,6 +305,7 @@ export interface Recap {
   industries?: { name: string; pct: number | null; leader_name?: string | null }[]
   concepts?: { name: string; pct: number | null; leader_name?: string | null }[]
   ladder?: { label: string; count: number }[]
+  review?: LimitReview
   source?: string
 }
 

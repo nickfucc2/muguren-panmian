@@ -35,6 +35,9 @@ from app.parsers import (
     parse_tencent_quotes,
     parse_ths_concept_stocks,
     parse_ths_gn_section,
+    dedupe_moves,
+    limit_review_tables,
+    move_strength,
     pinyin_keys,
     SHENWAN_LEVEL1_SOURCE,
     SHENWAN_LEVEL2_SOURCE,
@@ -93,7 +96,9 @@ class Hub:
         self.em_host: str | None = None
         self.board_meta: dict[str, dict] = {}
         self.sw_members: dict[str, tuple[float, list, bool]] = {}
-        self.sw3_map: dict[str, str] = {}
+        # code -> {"id": "sw3_...", "name": "..."}
+        self.sw3_map: dict[str, dict[str, str]] = {}
+        self.sw3_by_name: dict[str, str] = {}
         self.sw3_family_at: dict[str, float] = {}
         self.sw3_tasks: dict[str, asyncio.Task] = {}
         self.ths_history: dict[str, tuple[float, list, list]] = {}
@@ -610,18 +615,24 @@ async def _ths_ajax(hub: Hub, url: str, referer: str) -> str:
     return _decode(response.content, "gbk")
 
 
+async def _ths_concept_page(hub: Hub, cid: str, page: int = 1) -> tuple[list[dict], int]:
+    html = await _ths_ajax(
+        hub,
+        f"https://q.10jqka.com.cn/gn/detail/field/199112/order/desc/page/{page}/ajax/1/code/{cid}/",
+        f"https://q.10jqka.com.cn/gn/detail/code/{cid}/",
+    )
+    return parse_ths_concept_stocks(html)
+
+
 async def _ths_concept_members(hub: Hub, cid: str, max_pages: int = 8) -> tuple[list[dict], bool]:
     """同花顺概念成分。每页约 10 只，默认最多 8 页。"""
     node = f"ths_{cid}"
     cached = hub.sw_members.get(node)
     if cached and time.monotonic() - cached[0] < 150:
-        return cached[1], cached[2]
-    first = await _ths_ajax(
-        hub,
-        f"https://q.10jqka.com.cn/gn/detail/field/199112/order/desc/page/1/ajax/1/code/{cid}/",
-        f"https://q.10jqka.com.cn/gn/detail/code/{cid}/",
-    )
-    page_rows, total_pages = parse_ths_concept_stocks(first)
+        rows, truncated, fetched_pages = cached[1], cached[2], cached[3] if len(cached) > 3 else 1
+        if not truncated or fetched_pages >= max_pages:
+            return rows, truncated
+    page_rows, total_pages = await _ths_concept_page(hub, cid, 1)
     rows = list(page_rows)
     pages = min(total_pages, max_pages)
     if pages > 1:
@@ -629,12 +640,7 @@ async def _ths_concept_members(hub: Hub, cid: str, max_pages: int = 8) -> tuple[
 
         async def load(page: int):
             async with semaphore:
-                html = await _ths_ajax(
-                    hub,
-                    f"https://q.10jqka.com.cn/gn/detail/field/199112/order/desc/page/{page}/ajax/1/code/{cid}/",
-                    f"https://q.10jqka.com.cn/gn/detail/code/{cid}/",
-                )
-                more, _total = parse_ths_concept_stocks(html)
+                more, _total = await _ths_concept_page(hub, cid, page)
                 return more
 
         extras = await asyncio.gather(*(load(page) for page in range(2, pages + 1)))
@@ -646,12 +652,38 @@ async def _ths_concept_members(hub: Hub, cid: str, max_pages: int = 8) -> tuple[
                 seen.add(row["code"])
                 rows.append(row)
     truncated = total_pages > max_pages
-    hub.sw_members[node] = (time.monotonic(), rows, truncated)
+    hub.sw_members[node] = (time.monotonic(), rows, truncated, pages)
     return rows, truncated
 
 
+async def _ths_concept_quote(hub: Hub, platecode: str) -> dict:
+    """同花顺概念指数：涨跌家数在 38/39，总数在 37。"""
+    text = await _request(hub, f"https://d.10jqka.com.cn/v6/realhead/48_{platecode}/last.js", None, 8, "同花顺概念")
+    items = _ths_jsonp(text).get("items") or {}
+
+    def num(key: str) -> float | None:
+        try:
+            return float(items[key])
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    total = num("37")
+    up = num("38")
+    down = num("39")
+    flat = None
+    if total is not None and up is not None and down is not None:
+        flat = max(0, int(round(total)) - int(round(up)) - int(round(down)))
+    return {
+        "count": None if total is None else int(round(total)),
+        "up": None if up is None else int(round(up)),
+        "down": None if down is None else int(round(down)),
+        "flat": flat,
+        "pct": num("199112"),
+    }
+
+
 async def _concept_rows(hub: Hub) -> list[dict]:
-    """同花顺概念。榜单涨跌幅用概念指数；点进去再按成分股拉明细。"""
+    """同花顺概念。榜单用概念指数涨跌幅和涨跌家数，并补领涨股。"""
     html = await _ths_ajax(
         hub,
         "https://q.10jqka.com.cn/gn/index/field/199112/sort/desc/page/1/ajax/1/",
@@ -661,12 +693,85 @@ async def _concept_rows(hub: Hub) -> list[dict]:
         rows = parse_ths_gn_section(html)
     except ValueError as exc:
         raise UpstreamError("同花顺概念", str(exc)) from exc
-    hub.ths_concepts = rows
-    for row in rows:
+    quote_sem = asyncio.Semaphore(10)
+
+    async def fill_quote(row: dict):
+        async with quote_sem:
+            platecode = str(row.get("platecode") or "")
+            if not platecode:
+                return
+            try:
+                quote = await _ths_concept_quote(hub, platecode)
+            except UpstreamError:
+                return
+            if quote.get("pct") is not None:
+                row["pct"] = quote["pct"]
+            for key in ("count", "up", "down", "flat"):
+                if quote.get(key) is not None:
+                    row[key] = quote[key]
+
+    await asyncio.gather(*(fill_quote(row) for row in rows))
+    ranked = sorted(
+        [row for row in rows if row.get("pct") is not None],
+        key=lambda item: item["pct"],
+        reverse=True,
+    )
+    leader_sem = asyncio.Semaphore(3)
+
+    async def fill_leader(row: dict):
+        async with leader_sem:
+            cid = str(row.get("cid") or "")
+            if not cid:
+                return
+            stocks: list[dict] = []
+            for attempt in range(2):
+                try:
+                    stocks, _total = await _ths_concept_page(hub, cid, 1)
+                    break
+                except UpstreamError:
+                    if attempt == 0:
+                        await asyncio.sleep(0.35)
+                        continue
+                    return
+            if not stocks:
+                return
+            leader = max(
+                (item for item in stocks if item.get("pct") is not None),
+                key=lambda item: item["pct"],
+                default=stocks[0],
+            )
+            row["leader_code"] = leader.get("code")
+            row["leader_name"] = leader.get("name")
+            row["leader_pct"] = leader.get("pct")
+            row["_sample_codes"] = [item["code"] for item in stocks if item.get("code")]
+
+    # 领涨和抽样涨停只补涨幅靠前一批；同花顺成分页容易限流，并发不宜过高。
+    await asyncio.sleep(0.2)
+    await asyncio.gather(*(fill_leader(row) for row in ranked[:40]))
+    pools = None
+    try:
+        pools = await get_pools(hub)
+    except UpstreamError:
+        pools = None
+    if pools:
+        zt = {item["code"] for item in pools["zt"]["rows"]}
+        zb = {item["code"] for item in pools["zb"]["rows"]}
+        dt = {item["code"] for item in pools["dt"]["rows"]}
+        for row in ranked:
+            codes = set(row.pop("_sample_codes", []) or [])
+            if codes:
+                row["limit_up"] = len(codes & zt)
+                row["broken"] = len(codes & zb)
+                row["limit_down"] = len(codes & dt)
+    else:
+        for row in ranked:
+            row.pop("_sample_codes", None)
+    hub.ths_concepts = ranked
+    for row in ranked:
         row["source"] = THS_CONCEPT_SOURCE
         row["standard"] = THS_CONCEPT_SOURCE
-        row["stat_note"] = THS_CONCEPT_NOTE
-    return [row for row in rows if row.get("pct") is not None]
+        row["stat_note"] = THS_CONCEPT_NOTE + "；涨跌家数来自概念指数；领涨与抽样涨停只补涨幅靠前约 40 个概念"
+    return ranked
 
 
 async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[dict, bool]:
@@ -769,20 +874,126 @@ async def _enrich_tencent(hub: Hub, rows: list[dict]) -> None:
             row["change"] = quote.get("change")
 
 
-def _score_rows(hub: Hub, rows: list[dict], pools: dict | None, industry_pct, industry_note: str | None, leader_code: str | None, board_id: str | None) -> None:
+def _code_to_sw1(hub: Hub) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    for node_id, cached in hub.sw_members.items():
+        if not str(node_id).startswith("sw1_"):
+            continue
+        for stock in cached[1]:
+            code = stock.get("code")
+            if code and code not in mapping:
+                mapping[code] = str(node_id)
+    return mapping
+
+
+async def _watch_adapt_contexts(hub: Hub, codes: list[str], preferred_node: str | None) -> dict[str, dict]:
+    """自选逐只对齐板块成分：优先用当前选中板块，其余回退申万一级。"""
+    contexts: dict[str, dict] = {}
+    preferred_members: set[str] | None = None
+    preferred_meta: dict = {}
+    if preferred_node:
+        try:
+            preferred_node = clean_node(preferred_node)
+            kind = node_kind(preferred_node)
+            if kind == "industry" and preferred_node.startswith("sw3_"):
+                await _ensure_sw3_board(hub, preferred_node)
+            elif kind == "industry" and preferred_node.startswith("sw2_"):
+                family = shenwan_family(preferred_node)
+                if family:
+                    await get_boards(hub, "industry", parent=f"sw1_{family}000")
+            elif kind == "industry":
+                await get_boards(hub, "industry")
+            elif kind == "concept":
+                await get_boards(hub, "concept")
+            preferred_members = await _board_member_codes(hub, preferred_node)
+            preferred_meta = dict(hub.board_meta.get(preferred_node) or {})
+            if preferred_meta.get("pct") is None and preferred_members:
+                cached = hub.sw_members.get(preferred_node)
+                members = cached[1] if cached else []
+                pcts = [row["pct"] for row in members if row.get("pct") is not None]
+                if pcts:
+                    preferred_meta["pct"] = sum(pcts) / len(pcts)
+                    preferred_meta.setdefault("note", "成分涨幅简单平均")
+                if not preferred_meta.get("leader_code") and members:
+                    leader_row = max(
+                        members,
+                        key=lambda item: item["pct"] if item.get("pct") is not None else -999,
+                    )
+                    if leader_row.get("pct") is not None:
+                        preferred_meta["leader_code"] = leader_row.get("code")
+            preferred_meta.setdefault("name", preferred_node)
+            preferred_meta.setdefault("note", "当前所选板块")
+        except (UpstreamError, ValueError):
+            preferred_node = None
+            preferred_members = None
+            preferred_meta = {}
+
+    try:
+        await get_boards(hub, "industry")
+    except UpstreamError:
+        pass
+    sw1_map = _code_to_sw1(hub)
+
+    for code in codes:
+        if preferred_node and preferred_members is not None and code in preferred_members:
+            contexts[code] = {
+                "industry_pct": preferred_meta.get("pct"),
+                "industry_note": preferred_meta.get("note") or preferred_meta.get("name") or "当前所选板块",
+                "leader_code": preferred_meta.get("leader_code") or None,
+                "board_id": preferred_node,
+                "board_name": preferred_meta.get("name") or preferred_node,
+            }
+            continue
+        sw1 = sw1_map.get(code)
+        if not sw1:
+            hit = hub.sw3_map.get(code) or {}
+            family = shenwan_family(hit.get("id") or "")
+            if family:
+                sw1 = f"sw1_{family}000"
+        if not sw1:
+            continue
+        meta = hub.board_meta.get(sw1) or {}
+        contexts[code] = {
+            "industry_pct": meta.get("pct"),
+            "industry_note": meta.get("note") or meta.get("name") or "申万一级",
+            "leader_code": meta.get("leader_code") or None,
+            "board_id": sw1,
+            "board_name": meta.get("name") or sw1,
+        }
+    return contexts
+
+
+def _score_rows(
+    hub: Hub,
+    rows: list[dict],
+    pools: dict | None,
+    industry_pct,
+    industry_note: str | None,
+    leader_code: str | None,
+    board_id: str | None,
+    contexts: dict[str, dict] | None = None,
+) -> None:
     info = session_info()
     active = info["active"]
     zt = {row["code"]: row for row in (pools or {}).get("zt", {}).get("rows", [])}
     zb = {row["code"]: row for row in (pools or {}).get("zb", {}).get("rows", [])}
     dt = {row["code"] for row in (pools or {}).get("dt", {}).get("rows", [])}
     pools_ok = pools is not None
-    if board_id and industry_pct is not None:
+    if board_id and industry_pct is not None and not contexts:
         hub.tape.record_board(board_id, industry_pct, active)
-    industry_speed = hub.tape.board_speed(board_id, active) if board_id else None
+    default_speed = hub.tape.board_speed(board_id, active) if board_id and not contexts else None
     for row in rows:
         hub.tape.record_stock(row["code"], row["name"], row.get("price"), row.get("pct"), row.get("amount"), row.get("volume_ratio"), active)
         speed = hub.tape.stock_speed(row["code"], active)
         row["speed"] = speed
+        ctx = (contexts or {}).get(row["code"]) if contexts else None
+        row_pct = ctx.get("industry_pct") if ctx else industry_pct
+        row_note = ctx.get("industry_note") if ctx else industry_note
+        row_leader = ctx.get("leader_code") if ctx else leader_code
+        row_board = ctx.get("board_id") if ctx else board_id
+        if ctx and row_board and row_pct is not None:
+            hub.tape.record_board(row_board, row_pct, active)
+        row_speed = hub.tape.board_speed(row_board, active) if row_board else default_speed
         zt_row = zt.get(row["code"])
         zb_row = zb.get(row["code"])
         consecutive = None
@@ -804,32 +1015,36 @@ def _score_rows(hub: Hub, rows: list[dict], pools: dict | None, industry_pct, in
             row["limit_text"] = board_text(zt_row)
         else:
             row["limit_text"] = None
+        is_leader = (row["code"] == row_leader) if row_leader else None
         row["adapt"] = compute_adapt(AdaptInput(
             name=row.get("name"),
             pct=row.get("pct"),
-            industry_pct=industry_pct,
+            industry_pct=row_pct,
             speed=speed,
-            industry_speed=industry_speed,
+            industry_speed=row_speed,
             turnover=row.get("turnover"),
             volume_ratio=row.get("volume_ratio"),
             amount=row.get("amount"),
             amplitude=row.get("amplitude"),
             consecutive_boards=consecutive,
-            is_leader=(row["code"] == leader_code) if leader_code else None,
+            is_leader=is_leader,
             seal_amount=seal if at_limit else None,
             float_mv=row.get("float_mv"),
             at_limit_up=at_limit,
             broken_times=broken,
-            industry_note=industry_note,
+            industry_note=row_note,
         ))
         row["score"] = row["adapt"]["score"]
         row["in_limit_down"] = row["code"] in dt if pools_ok else False
-        if len(rows) > 1:
-            ranked = sorted((row for row in rows if row.get("amount") is not None), key=lambda item: item["amount"], reverse=True)
-            for index, row in enumerate(ranked, start=1):
-                row["amount_rank"] = index
-        for row in rows:
-            row.setdefault("amount_rank", None)
+        row["compare_pct"] = row_pct
+        row["compare_board"] = (ctx or {}).get("board_name") if ctx else None
+        row["compare_leader"] = is_leader
+    if len(rows) > 1:
+        ranked = sorted((item for item in rows if item.get("amount") is not None), key=lambda item: item["amount"], reverse=True)
+        for index, item in enumerate(ranked, start=1):
+            item["amount_rank"] = index
+    for row in rows:
+        row.setdefault("amount_rank", None)
 
 
 def _summary(rows: list[dict], pools: dict | None) -> dict:
@@ -873,10 +1088,13 @@ async def _load_level3_family(hub: Hub, family: str | None) -> None:
                 return
             loaded += 1
             name = str(node.get("name") or "")
+            node_id = str(node.get("id") or "")
+            if name and node_id:
+                hub.sw3_by_name[name] = node_id
             for stock in stocks:
                 code = stock.get("code")
-                if code and name and code not in hub.sw3_map:
-                    hub.sw3_map[code] = name
+                if code and name and node_id and code not in hub.sw3_map:
+                    hub.sw3_map[code] = {"id": node_id, "name": name}
 
     await asyncio.gather(*(load(node) for node in nodes))
     if family:
@@ -889,8 +1107,30 @@ async def _load_level3_family(hub: Hub, family: str | None) -> None:
     hub.sw3_family_at["*"] = time.monotonic()
 
 
-async def _shenwan_level3_by_code(hub: Hub, family: str | None) -> dict[str, str]:
-    """股票代码到申万2021三级名称。同一级的对照缓存 6 小时。"""
+async def _ensure_sw3_board(hub: Hub, node: str) -> None:
+    if node in hub.board_meta:
+        return
+    catalog = await _load_catalog(hub)
+    nodes = shenwan_level3_nodes(catalog)
+    hit = next((row for row in nodes if row.get("id") == node), None)
+    if hit is None:
+        raise UpstreamError("申万三级", "没有这个申万三级")
+    board = {
+        "id": hit["id"],
+        "name": hit["name"],
+        "kind": "industry",
+        "source": "申万三级（2021）",
+        "standard": "申万2021三级",
+        "stat_note": "申万三级成分涨幅简单平均",
+        "level": 3,
+        "pct": None,
+        "note": "申万三级成分涨幅简单平均",
+    }
+    _remember_board(hub, board)
+
+
+async def _shenwan_level3_by_code(hub: Hub, family: str | None) -> dict[str, dict[str, str]]:
+    """股票代码到申万2021三级 id/名称。同一级的对照缓存 6 小时。"""
     key = family or "*"
     fresh = hub.sw3_family_at.get(key)
     if fresh and time.monotonic() - fresh < 6 * 3600:
@@ -906,20 +1146,24 @@ async def _shenwan_level3_by_code(hub: Hub, family: str | None) -> dict[str, str
 async def _attach_level3(hub: Hub, rows: list[dict], node: str | None) -> None:
     family = shenwan_family(node) if node and str(node).startswith("sw") else None
     if family is None:
-        names = hub.sw3_map
+        mapping = hub.sw3_map
     else:
         try:
-            names = await _shenwan_level3_by_code(hub, family)
+            mapping = await _shenwan_level3_by_code(hub, family)
         except (UpstreamError, ValueError):
-            names = hub.sw3_map
+            mapping = hub.sw3_map
     for row in rows:
-        row["industry_name"] = names.get(row["code"]) or ""
+        hit = mapping.get(row["code"]) or {}
+        row["industry_name"] = hit.get("name") or ""
+        row["industry_id"] = hit.get("id") or ""
 
 
 async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None, scope: str) -> tuple[dict, bool]:
     info = session_info()
     if scope == "codes":
-        key = "codes:" + ",".join(codes or [])
+        preferred = clean_node(node) if node else ""
+        node = preferred or None
+        key = f"codes:{preferred}:" + ",".join(codes or [])
         ttl = ttl_for("stocks", info)
     elif scope == "market":
         node = clean_node(node or "hs_a")
@@ -987,14 +1231,27 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                     "market": market_of(code),
                     "st": is_st_name(name),
                 })
-            slice_note = "自选不和板块比较，适配度会和成分股表里的分数不同。成交额序在自选里不排名次。"
+            board_name = "自选"
             industry_pct = None
             industry_note = None
             leader = None
-            board_name = "自选"
+            contexts = await _watch_adapt_contexts(hub, [row["code"] for row in rows], node)
+            compared = sum(1 for code in contexts if contexts[code].get("industry_pct") is not None)
+            if node and compared:
+                slice_note = (
+                    f"自选适配度已按当前板块「{(hub.board_meta.get(node) or {}).get('name') or node}」对齐成分股算法；"
+                    f"不在该板块里的股票回退申万一级。成交额序只在自选内排名。"
+                )
+            elif compared:
+                slice_note = "自选适配度按各股所属申万一级对齐成分股算法。成交额序只在自选内排名。"
+            else:
+                slice_note = "暂时对不上板块均涨幅，自选适配度只按个股可得字段计算。成交额序只在自选内排名。"
         else:
+            contexts = None
             if scope == "board" and node:
-                if str(node).startswith("sw2_"):
+                if str(node).startswith("sw3_"):
+                    await _ensure_sw3_board(hub, node)
+                elif str(node).startswith("sw2_"):
                     family = shenwan_family(node)
                     if family:
                         await get_boards(hub, "industry", parent=f"sw1_{family}000")
@@ -1004,7 +1261,14 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                     await get_boards(hub, "concept")
                 elif str(node).startswith(("gn_", "chgn_")) and node not in hub.board_meta:
                     await get_boards(hub, "concept")
-            pages = 1 if scope == "market" else (8 if str(node).startswith("sw") else 4)
+            if scope == "market":
+                pages = 1
+            elif str(node).startswith("sw3_"):
+                pages = 4
+            elif str(node).startswith("sw"):
+                pages = 8
+            else:
+                pages = 4
             num = 100
             sort = "symbol" if str(node).startswith(("sw", "ths_", "gn_", "chgn_")) else "changepercent"
             cached = hub.sw_members.get(node or "")
@@ -1041,6 +1305,10 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 board_name = (meta or {}).get("name") or ("沪深A股涨幅前排" if node == "hs_a" else node)
             if scope == "market":
                 slice_note = "只取该市场涨幅排序的前 100 只，不是全市场逐只打分。相对行业强度不计。"
+            elif str(node).startswith("sw3_") and truncated:
+                slice_note = "申万三级成分较多，这里最多展示前 400 只。量比来自腾讯行情。"
+            elif str(node).startswith("sw3_"):
+                slice_note = "成分股按申万三级节点拉取，量比来自腾讯行情。"
             elif str(node).startswith("sw2_") and truncated:
                 slice_note = "申万二级成分较多，这里最多展示前 800 只。量比来自腾讯行情。"
             elif str(node).startswith("sw2_"):
@@ -1062,8 +1330,17 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
             pools = await get_pools(hub)
         except UpstreamError:
             pools = None
-        _score_rows(hub, rows, pools, industry_pct, industry_note, leader, node if scope == "board" else None)
-        await _attach_level3(hub, rows, node if scope == "board" else None)
+        _score_rows(
+            hub,
+            rows,
+            pools,
+            industry_pct,
+            industry_note,
+            leader,
+            node if scope == "board" else None,
+            contexts=contexts if scope == "codes" else None,
+        )
+        await _attach_level3(hub, rows, node if scope in {"board", "codes"} else None)
         if early_level3 is not None:
             try:
                 await early_level3
@@ -1209,6 +1486,7 @@ async def get_limits(hub: Hub) -> tuple[dict, bool]:
             return labeled
 
         zt_rows = label_rows(pools["zt"]["rows"])
+        ladder = ladder_groups(zt_rows)
         return {
             "quote_date": pools["zt"].get("quote_date"),
             "zt": zt_rows,
@@ -1217,7 +1495,8 @@ async def get_limits(hub: Hub) -> tuple[dict, bool]:
             "zt_total": pools["zt"].get("total"),
             "zb_total": pools["zb"].get("total"),
             "dt_total": pools["dt"].get("total"),
-            "ladder": ladder_groups(zt_rows),
+            "ladder": ladder,
+            "review": limit_review_tables(zt_rows, ladder),
             "source": "东方财富涨停专题",
             "note": "分类是涨停池里的申万二级简称。能唯一对上申万2021二级全称的已补全，对上多家的保留原文。",
         }
@@ -1581,12 +1860,42 @@ async def get_lhb(hub: Hub) -> tuple[dict, bool]:
     return await hub.store.fetch("lhb", ttl_for("heavy", info) + 30, factory, stale=1800)
 
 
-async def get_unusual(hub: Hub) -> tuple[dict, bool]:
+async def _board_member_codes(hub: Hub, node: str | None) -> set[str] | None:
+    if not node:
+        return None
+    node = clean_node(node)
+    kind = node_kind(node)
+    if kind is None:
+        return None
+    if node.startswith("sw"):
+        members, _truncated = await _sw_members(hub, node)
+    elif node.startswith("ths_"):
+        members, _truncated = await _ths_concept_members(hub, node.split("_", 1)[1], 8)
+    else:
+        cached = hub.sw_members.get(node)
+        if cached and time.monotonic() - cached[0] < 150:
+            members = cached[1]
+        else:
+            members, truncated = await _sina_stocks(hub, node, 6, 100, "symbol")
+            hub.sw_members[node] = (time.monotonic(), members, truncated, 6)
+    return {row["code"] for row in members if row.get("code")}
+
+
+async def get_unusual(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
     info = session_info()
+    node = clean_node(node) if node else None
+    cache_key = f"unusual:{node or 'market'}"
 
     async def factory():
         scan = []
         errors = []
+        members = None
+        try:
+            members = await _board_member_codes(hub, node)
+        except UpstreamError as exc:
+            if node:
+                errors.append(str(exc))
+            members = None
         try:
             pools = await get_pools(hub)
         except UpstreamError as exc:
@@ -1603,6 +1912,7 @@ async def get_unusual(hub: Hub) -> tuple[dict, bool]:
                     "time": row.get("first_time") or "",
                     "live": False,
                     "pct": row.get("pct"),
+                    "strength": move_strength({"kind": kind, "pct": row.get("pct")}),
                 })
             for row in pools["zb"]["rows"]:
                 scan.append({
@@ -1613,6 +1923,7 @@ async def get_unusual(hub: Hub) -> tuple[dict, bool]:
                     "time": row.get("first_time") or "",
                     "live": False,
                     "pct": row.get("pct"),
+                    "strength": move_strength({"kind": "炸板", "pct": row.get("pct")}),
                 })
         try:
             hot, _truncated = await _sina_stocks(hub, "hs_a", 1, 30, "turnoverratio")
@@ -1625,7 +1936,7 @@ async def get_unusual(hub: Hub) -> tuple[dict, bool]:
                 pct = row.get("pct")
                 amount = row.get("amount") or 0
                 if ratio is not None and ratio >= 3 and pct is not None and pct >= 4 and amount >= 1e8:
-                    scan.append({
+                    item = {
                         "code": row["code"],
                         "name": row["name"],
                         "kind": "高量比",
@@ -1633,26 +1944,33 @@ async def get_unusual(hub: Hub) -> tuple[dict, bool]:
                         "time": row.get("time") or "",
                         "live": False,
                         "pct": pct,
-                    })
+                    }
+                    item["strength"] = move_strength(item)
+                    scan.append(item)
         except UpstreamError as exc:
             errors.append(str(exc))
-        broken = [item for item in scan if item["kind"] == "炸板"]
-        reseal = [item for item in scan if item["kind"] == "回封"]
-        sealed = [item for item in scan if item["kind"] == "封板涨停"]
-        hot = [item for item in scan if item["kind"] == "高量比"]
-        scan = broken[:24] + reseal[:16] + sealed[:20] + hot[:12]
+        live = hub.tape.live_events() if info["active"] else []
+        for item in live:
+            item["strength"] = move_strength(item)
+        if members is not None:
+            scan = [item for item in scan if item.get("code") in members]
+            live = [item for item in live if item.get("code") in members]
+        scan = dedupe_moves(scan)[:48]
+        live = dedupe_moves(live)[:36]
+        scope_note = f"当前只看「{hub.board_meta.get(node or '', {}).get('name') or node}」成分。" if node else "当前是全市场。"
         return {
             "mode": "live" if info["active"] else "snapshot",
-            "live": hub.tape.live_events() if info["active"] else [],
-            "live_note": "急拉、下挫、放量和封板进出，只在连续竞价里根据相邻快照与涨停池差分生成。进程重启后清空。收盘后不再追加。",
-            "scan": scan[:60],
-            "scan_note": "封板、回封、炸板来自东方财富涨停专题的原始时间。高量比是沪深 A 股换手排序前 30 里，量比 ≥ 3、涨幅 ≥ 4%、成交额 ≥ 1 亿的快照，不是全市场逐笔。",
+            "scope": "board" if node else "market",
+            "node": node,
+            "live": live,
+            "live_note": f"{scope_note} 急拉、下挫、放量和封板进出只在连续竞价里按相邻快照差分生成；同一股票只保留强度最高的一条，并按强度排序。进程重启后清空，收盘后不再追加。",
+            "scan": scan,
+            "scan_note": f"{scope_note} 封板、回封、炸板来自东方财富涨停专题。高量比是沪深 A 股换手前 30 里量比 ≥ 3、涨幅 ≥ 4%、成交额 ≥ 1 亿的快照。列表已去重并按强度排序。",
             "errors": errors,
         }
 
-    # 异动里有进程内事件，缓存不宜太长，否则刚产生的事件要等下一轮才出现。
     ttl = 3 if info["active"] else ttl_for("heavy", info)
-    return await hub.store.fetch("unusual", ttl, factory, stale=300)
+    return await hub.store.fetch(cache_key, ttl, factory, stale=300)
 
 
 def _sentence(parts: list[str]) -> str:
@@ -1716,6 +2034,7 @@ async def get_recap(hub: Hub) -> tuple[dict, bool]:
             "industries": [{"name": item["name"], "pct": item["pct"], "leader_name": item.get("leader_name")} for item in industry["items"][:5]],
             "concepts": [{"name": item["name"], "pct": item["pct"], "leader_name": item.get("leader_name")} for item in concept["items"][:5]],
             "ladder": [{"label": group["label"], "count": group["count"]} for group in ladder],
+            "review": limits.get("review") or limit_review_tables(limits.get("zt") or [], ladder),
             "source": "由本页已经拉取的指数、涨跌分布、板块和涨停池整理，没有另编数字。",
         }
 
@@ -1849,10 +2168,14 @@ def stock_public(row: dict) -> dict:
         "amount_rank": row.get("amount_rank"),
         "limit_text": row.get("limit_text"),
         "industry_name": row.get("industry_name") or "",
+        "industry_id": row.get("industry_id") or "",
         "market": row.get("market"),
         "st": row.get("st"),
         "score": row.get("score"),
         "adapt": row.get("adapt"),
+        "compare_pct": row.get("compare_pct"),
+        "compare_board": row.get("compare_board"),
+        "compare_leader": row.get("compare_leader"),
         "open": row.get("open"),
         "high": row.get("high"),
         "low": row.get("low"),

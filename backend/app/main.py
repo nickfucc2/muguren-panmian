@@ -129,7 +129,12 @@ async def stocks(
     try:
         if scope == "codes":
             parsed = clean_codes(codes)
-            data, stale = await get_stock_list(hub_of(request), node=None, codes=parsed, scope="codes")
+            data, stale = await get_stock_list(
+                hub_of(request),
+                node=node or None,
+                codes=parsed,
+                scope="codes",
+            )
         elif scope == "market":
             data, stale = await get_stock_list(hub_of(request), node=node or "hs_a", codes=None, scope="market")
         elif scope == "board":
@@ -218,9 +223,9 @@ async def lhb(request: Request):
 
 
 @app.get("/api/unusual")
-async def unusual(request: Request):
+async def unusual(request: Request, node: str = Query("")):
     try:
-        data, stale = await get_unusual(hub_of(request))
+        data, stale = await get_unusual(hub_of(request), node or None)
     except UpstreamError as exc:
         return fail(exc)
     return ok(data, stale, "行情差分 + 东方财富涨停专题")
