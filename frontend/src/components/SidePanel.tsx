@@ -503,15 +503,38 @@ export function SidePanel({
               {recap?.ready && (
                 <>
                   <h3 className="text-base">{recap.title}</h3>
-                  <p>{recap.text}</p>
-                  <ul className="text-[13px] text-muted">
-                    {(recap.industries || []).map((item) => (
-                      <li key={item.name}>申万一级 {item.name} <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span> {item.leader_name ? `· ${item.leader_name}` : ""}</li>
-                    ))}
-                    {(recap.concepts || []).map((item) => (
-                      <li key={item.name}>概念 {item.name} <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span></li>
-                    ))}
-                  </ul>
+                  {recap.mood && (
+                    <p className="rounded-md bg-ink/50 px-2 py-1 text-[13px]">
+                      <span className="text-gold">情绪 {recap.mood.label}</span>
+                      <span className="ml-2 text-muted">置信{recap.mood.confidence}</span>
+                      <span className="mt-0.5 block text-[11px] text-muted">
+                        {(recap.mood.reasons || []).join("；")}
+                      </span>
+                    </p>
+                  )}
+                  {recap.sections ? (
+                    <div className="space-y-2 text-[13px] leading-6">
+                      <div>
+                        <div className="text-[12px] text-gold">框架</div>
+                        <p>{recap.sections.frame}</p>
+                      </div>
+                      <div>
+                        <div className="text-[12px] text-gold">结构</div>
+                        <p>{recap.sections.structure}</p>
+                      </div>
+                      <div>
+                        <div className="text-[12px] text-gold">观察</div>
+                        <ul className="list-decimal space-y-1 pl-4">
+                          {(recap.sections.observe || []).map((line) => (
+                            <li key={line}>{line}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+                  ) : (
+                    <p>{recap.text}</p>
+                  )}
+                  <p className="text-[11px] text-muted">{recap.mood?.note}</p>
                   <p className="text-[11px] text-muted">{recap.source}</p>
                 </>
               )}

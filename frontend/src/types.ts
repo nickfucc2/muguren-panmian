@@ -309,13 +309,27 @@ export interface Unusual {
   errors: string[]
 }
 
+export interface RecapMood {
+  label: string
+  confidence: string
+  reasons: string[]
+  note: string
+}
+
 export interface Recap {
   ready: boolean
   message?: string
   quote_date?: string
   title?: string
   text?: string
+  mood?: RecapMood
+  sections?: {
+    frame?: string
+    structure?: string
+    observe?: string[]
+  }
   breadth?: Breadth
+  promotion_rate?: number | null
   industries?: { name: string; pct: number | null; leader_name?: string | null }[]
   concepts?: { name: string; pct: number | null; leader_name?: string | null }[]
   ladder?: { label: string; count: number }[]

@@ -50,6 +50,7 @@ from app.parsers import (
     summarize_shenwan_board,
     tencent_symbol,
 )
+from app.recap_write import build_recap_sections
 from app.rhythm import close_statuses, is_new_high, march_status, rhythm_action, wider_anchor
 from app.score import AdaptInput, compute_adapt
 from app.tape import Tape
@@ -1974,9 +1975,44 @@ async def get_unusual(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
     return await hub.store.fetch(cache_key, ttl, factory, stale=300)
 
 
-def _sentence(parts: list[str]) -> str:
-    body = "".join(part for part in parts if part)
-    return body
+async def _yesterday_zt_stats(hub: Hub) -> tuple[set[str], int | None]:
+    info = session_info()
+    trade_date = await _pool_date(hub)
+
+    async def factory():
+        payload = await _json(
+            hub,
+            "https://push2ex.eastmoney.com/getYesterdayZTPool",
+            {
+                "ut": "7eea3edcaed734bea9cbfc24409ed989",
+                "dpt": "wz.ztzt",
+                "Pageindex": 0,
+                "pagesize": 500,
+                "sort": "zs:desc",
+                "date": trade_date,
+            },
+            8,
+            "东方财富昨涨停",
+        )
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+            return {"codes": [], "total": 0}
+        pool = payload["data"].get("pool") or []
+        if not isinstance(pool, list):
+            return {"codes": [], "total": 0}
+        codes = [norm_code(item.get("c")) for item in pool if isinstance(item, dict)]
+        codes = [code for code in codes if code]
+        total = payload["data"].get("tc")
+        try:
+            total_n = int(total) if total is not None else len(codes)
+        except (TypeError, ValueError):
+            total_n = len(codes)
+        return {"codes": codes, "total": total_n}
+
+    try:
+        data, _stale = await hub.store.fetch("pool-yesterday-zt", ttl_for("heavy", info), factory, stale=900)
+    except UpstreamError:
+        return set(), None
+    return set(data.get("codes") or []), data.get("total")
 
 
 async def get_recap(hub: Hub) -> tuple[dict, bool]:
@@ -1993,53 +2029,45 @@ async def get_recap(hub: Hub) -> tuple[dict, bool]:
         industry, _c = await get_boards(hub, "industry")
         concept, _d = await get_boards(hub, "concept")
         limits, _e = await get_limits(hub)
+        yesterday_codes, yesterday_total = await _yesterday_zt_stats(hub)
+        zt_rows = limits.get("zt") or []
+        promoted = None
+        promotion_rate = None
+        if yesterday_codes:
+            promoted = sum(1 for row in zt_rows if row.get("code") in yesterday_codes and (row.get("boards") or 0) >= 2)
+            if yesterday_total:
+                promotion_rate = round(promoted / yesterday_total * 100, 2)
         quote_date = indices.get("quote_date") or breadth.get("quote_date") or info["now"][:10]
-        sh = next((item for item in indices["items"] if item["symbol"] == "sh000001"), None)
-        cy = next((item for item in indices["items"] if item["symbol"] == "sz399006"), None)
-        lines = []
-        index_bits = []
-        if sh and sh.get("pct") is not None:
-            index_bits.append(f"上证指数 {sh['pct']:+.2f}%")
-        if cy and cy.get("pct") is not None:
-            index_bits.append(f"创业板指 {cy['pct']:+.2f}%")
-        if index_bits:
-            lines.append("、".join(index_bits) + "。")
-        if breadth.get("up") is not None:
-            ratio = breadth.get("up_ratio")
-            ratio_text = f"，上涨占比 {ratio:.1f}%" if ratio is not None else ""
-            lines.append(f"两市上涨 {breadth['up']} 家、下跌 {breadth['down']} 家、平盘 {breadth['flat']} 家{ratio_text}。")
-        if breadth.get("limit_up") is not None:
-            rate = breadth.get("broken_rate")
-            rate_text = f"，炸板率 {rate:.1f}%" if rate is not None else ""
-            lines.append(f"涨停 {breadth['limit_up']} 家，炸板 {breadth['broken']} 家{rate_text}，跌停 {breadth['limit_down']} 家。")
-        top_ind = [item for item in industry["items"][:3] if item.get("pct") is not None]
-        if top_ind:
-            text = "、".join(f"{item['name']} {item['pct']:+.2f}%" for item in top_ind)
-            lines.append(f"申万一级涨幅居前：{text}。")
-        top_con = [item for item in concept["items"][:3] if item.get("pct") is not None]
-        if top_con:
-            text = "、".join(f"{item['name']} {item['pct']:+.2f}%" for item in top_con)
-            lines.append(f"概念涨幅居前：{text}。")
+        industries = [{"name": item["name"], "pct": item["pct"], "leader_name": item.get("leader_name")} for item in industry["items"][:5]]
+        concepts = [{"name": item["name"], "pct": item["pct"], "leader_name": item.get("leader_name")} for item in concept["items"][:5]]
         ladder = limits["ladder"]
-        if ladder:
-            highest = ladder[0]
-            first = next((group for group in ladder if group["key"] == "1"), None)
-            first_text = f"，首板 {first['count']} 家" if first else ""
-            lines.append(f"连板高度停在{highest['label']}，这一档 {highest['count']} 家{first_text}。")
+        written = build_recap_sections(
+            indices=indices,
+            breadth=breadth,
+            industries=industries,
+            concepts=concepts,
+            limits=limits,
+            promotion_rate=promotion_rate,
+            promoted=promoted,
+            yesterday_zt=yesterday_total,
+        )
         return {
             "ready": True,
             "quote_date": quote_date,
             "title": f"{quote_date} 盘后复盘",
-            "text": _sentence(lines) or "今天拿到的行情还不够写复盘。",
+            "text": written["text"],
+            "mood": written["mood"],
+            "sections": written["sections"],
             "breadth": {key: breadth.get(key) for key in ("up", "down", "flat", "up_ratio", "limit_up", "broken", "limit_down", "broken_rate")},
-            "industries": [{"name": item["name"], "pct": item["pct"], "leader_name": item.get("leader_name")} for item in industry["items"][:5]],
-            "concepts": [{"name": item["name"], "pct": item["pct"], "leader_name": item.get("leader_name")} for item in concept["items"][:5]],
+            "promotion_rate": promotion_rate,
+            "industries": industries,
+            "concepts": concepts,
             "ladder": [{"label": group["label"], "count": group["count"]} for group in ladder],
             "review": limits.get("review") or limit_review_tables(limits.get("zt") or [], ladder),
-            "source": "由本页已经拉取的指数、涨跌分布、板块和涨停池整理，没有另编数字。",
+            "source": "由本页指数、涨跌分布、板块、涨停池和昨涨停整理；情绪阶段为启发式，没有另编数字或新闻。",
         }
 
-    data, stale = await hub.store.fetch("recap", 120 if info["phase"] == "post" else 300, factory, stale=3600)
+    data, stale = await hub.store.fetch("recap-v2", 120 if info["phase"] == "post" else 300, factory, stale=3600)
     return data, stale
 
 
