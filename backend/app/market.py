@@ -15,7 +15,9 @@ from app.parsers import (
     downsample,
     fnum,
     is_st_name,
+    ladder_for_members,
     ladder_groups,
+    node_kind,
     market_of,
     median,
     norm_code,
@@ -1021,6 +1023,36 @@ async def get_limits(hub: Hub) -> tuple[dict, bool]:
         }
 
     return await hub.store.fetch("limits-view", ttl_for("heavy", info), factory, stale=900)
+
+
+async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:
+    node = clean_node(node)
+    if node_kind(node) is None:
+        raise UpstreamError("参数", "板块内梯队只支持申万或概念板块")
+    limits, stale = await get_limits(hub)
+    if node.startswith("sw"):
+        members, truncated = await _sw_members(hub, node)
+    else:
+        cached = hub.sw_members.get(node)
+        if cached and time.monotonic() - cached[0] < 150:
+            members, truncated = cached[1], cached[2]
+        else:
+            members, truncated = await _sina_stocks(hub, node, 6, 100, "symbol")
+            hub.sw_members[node] = (time.monotonic(), members, truncated)
+    codes = {row["code"] for row in members if row.get("code")}
+    picked = ladder_for_members(limits["zt"], codes)
+    note = "板块内只统计这个板块成分里今天涨停的股票，连板高度和全市场同一套。"
+    if truncated:
+        note = "成分股没有取全，板块内梯队可能少计。" + note
+    return {
+        "node": node,
+        "count": sum(group["count"] for group in picked),
+        "member_count": len(codes),
+        "truncated": truncated,
+        "ladder": picked,
+        "note": note,
+        "source": limits.get("source") or "",
+    }, stale
 
 
 async def get_flow(hub: Hub, kind: str) -> tuple[dict, bool]:

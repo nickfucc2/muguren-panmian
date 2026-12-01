@@ -396,7 +396,11 @@ export default function App() {
           />
           </div>
           <div className="flex min-h-[180px] min-w-0 flex-1 flex-col">
-          <SidePanel session={session} onOpen={(code, name) => setDrawer({ code, name })} />
+          <SidePanel
+            session={session}
+            board={selection ? { id: selection.id, name: selection.name } : null}
+            onOpen={(code, name) => setDrawer({ code, name })}
+          />
           </div>
           </div>
           <div className="flex h-full min-h-[420px] min-w-0 flex-col">

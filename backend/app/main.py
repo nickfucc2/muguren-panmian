@@ -21,6 +21,7 @@ from app.market import (
     get_boards,
     get_breadth,
     get_flow,
+    get_board_ladder,
     get_global,
     get_indices,
     get_lhb,
@@ -169,6 +170,15 @@ async def stock_detail(
 async def limits(request: Request):
     try:
         data, stale = await get_limits(hub_of(request))
+    except UpstreamError as exc:
+        return fail(exc)
+    return ok(data, stale, data.get("source") or "")
+
+
+@app.get("/api/ladder")
+async def ladder(request: Request, node: str = Query("")):
+    try:
+        data, stale = await get_board_ladder(hub_of(request), node)
     except UpstreamError as exc:
         return fail(exc)
     return ok(data, stale, data.get("source") or "")

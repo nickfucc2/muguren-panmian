@@ -174,6 +174,16 @@ export interface LimitRow {
   market: string
 }
 
+export interface BoardLadder {
+  node: string
+  count: number
+  member_count: number
+  truncated: boolean
+  ladder: Limits["ladder"]
+  note: string
+  source: string
+}
+
 export interface Limits {
   quote_date: string | null
   zt: LimitRow[]

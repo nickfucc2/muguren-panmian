@@ -12,6 +12,7 @@ from app.parsers import (
     parse_sina_industry_map,
     parse_sina_stock,
     parse_tencent_quotes,
+    ladder_for_members,
     lhb_rows,
     shenwan_family,
     shenwan_level1_nodes,
@@ -262,6 +263,19 @@ def test_shenwan_level2_drilldown_follows_parent_code():
         assert "没有这个申万一级" in str(exc)
     else:
         raise AssertionError("不存在的一级不应返回别的行业")
+
+
+def test_board_ladder_keeps_only_member_limit_ups():
+    rows = [
+        {"code": "600001", "name": "甲", "boards": 3, "first_time": "09:31:00"},
+        {"code": "600002", "name": "乙", "boards": 1, "first_time": "09:32:00"},
+        {"code": "600003", "name": "丙", "boards": 2, "first_time": "09:30:00"},
+    ]
+    groups = ladder_for_members(rows, {"600001", "600003"})
+    assert [(group["key"], [stock["name"] for stock in group["stocks"]]) for group in groups] == [
+        ("3", ["甲"]),
+        ("2", ["丙"]),
+    ]
 
 
 def test_lhb_empty_message_is_an_empty_list():

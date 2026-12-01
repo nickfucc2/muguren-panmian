@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
-import type { Flow, Lhb, LimitRow, Limits, Move, Recap, Session, Unusual } from "../types"
+import type { BoardLadder, Flow, Lhb, LimitRow, Limits, Move, Recap, Session, Unusual } from "../types"
 
 const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "复盘"] as const
 type Tab = (typeof TABS)[number]
@@ -27,9 +27,11 @@ function MoveList({ items, onOpen }: { items: Move[]; onOpen: (code: string, nam
 
 export function SidePanel({
   session,
+  board,
   onOpen,
 }: {
   session: Session | null
+  board: { id: string; name: string } | null
   onOpen: (code: string, name: string) => void
 }) {
   const [tab, setTab] = useState<Tab>("涨跌停")
@@ -42,6 +44,9 @@ export function SidePanel({
   const [poolTab, setPoolTab] = useState<"zt" | "zb" | "dt">("zt")
   const [poolGrouped, setPoolGrouped] = useState(true)
   const [openGroup, setOpenGroup] = useState<string | null>(null)
+  const [ladderScope, setLadderScope] = useState<"market" | "board">("market")
+  const [boardLadder, setBoardLadder] = useState<BoardLadder | null>(null)
+  const [boardLadderError, setBoardLadderError] = useState("")
   const [limitsError, setLimitsError] = useState("")
   const [lhbError, setLhbError] = useState("")
   const [unusualError, setUnusualError] = useState("")
@@ -83,6 +88,36 @@ export function SidePanel({
       window.clearTimeout(timer)
     }
   }, [heavy, phase])
+
+  const boardId = board?.id || ""
+  useEffect(() => {
+    if (!heavy || tab !== "梯队" || ladderScope !== "board" || !boardId) return
+    let dead = false
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      try {
+        const res = await api<BoardLadder>(`/api/ladder?node=${encodeURIComponent(boardId)}`)
+        if (dead) return
+        setBoardLadder(res.data)
+        setBoardLadderError("")
+      } catch (err) {
+        if (!dead) {
+          setBoardLadder(null)
+          setBoardLadderError(err instanceof Error ? err.message : "板块梯队加载失败")
+        }
+      }
+      if (!dead) timer = window.setTimeout(run, heavy * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [boardId, heavy, ladderScope, phase, tab])
 
   useEffect(() => {
     if (!heavy || tab !== "资金") return
@@ -223,22 +258,65 @@ export function SidePanel({
           </div>
         )}
         {tab === "梯队" && (
-          <div className="space-y-3 px-3 py-2">
-            <p className="text-[11px] text-muted">{limits?.note}</p>
-            {(limits?.ladder || []).length === 0 && <p className="text-sm text-muted">{limits ? "今天没有涨停梯队" : "加载中"}</p>}
-            {(limits?.ladder || []).map((group) => (
-              <div key={group.key}>
-                <div className="mb-1 text-[12px] text-gold">{group.label} · {group.count}</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {group.stocks.map((stock) => (
-                    <button key={stock.code} type="button" className="rounded-md bg-ink px-2 py-1 text-[12px] hover:bg-panel-2" onClick={() => onOpen(stock.code, stock.name)}>
-                      {stock.name}
-                      <span className="num ml-1 text-muted">{stock.first_time?.slice(0, 5)}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
+          <div className="space-y-2 px-2 py-1.5">
+            <div className="flex gap-1 text-[12px]">
+              {([
+                ["market", "全市场"],
+                ["board", "板块内"],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`rounded px-2 py-0.5 ${ladderScope === id ? "bg-ink text-paper" : "bg-panel-2/50 text-muted/70"}`}
+                  onClick={() => setLadderScope(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {ladderScope === "market" ? (
+              <>
+                <p className="text-[11px] leading-4 text-muted">全市场今天的涨停，按连板高度排。</p>
+                {(limits?.ladder || []).length === 0 && <p className="text-sm text-muted">{limits ? "今天没有涨停梯队" : "加载中"}</p>}
+                {(limits?.ladder || []).map((group) => (
+                  <div key={group.key}>
+                    <div className="mb-1 text-[12px] text-gold">{group.label} · {group.count}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {group.stocks.map((stock) => (
+                        <button key={stock.code} type="button" className="rounded-md bg-ink px-2 py-1 text-[12px] hover:bg-panel-2" onClick={() => onOpen(stock.code, stock.name)}>
+                          {stock.name}
+                          <span className="num ml-1 text-muted">{stock.first_time?.slice(0, 5)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </>
+            ) : (
+              <>
+                <p className="text-[11px] leading-4 text-muted">
+                  {board ? `当前板块：${board.name}。${boardLadder?.note || ""}` : "先在左侧点一个申万或概念板块。"}
+                </p>
+                {boardLadderError && <p className="text-[12px] text-up">{boardLadderError}</p>}
+                {board && !boardLadderError && boardLadder?.node !== board.id && <p className="text-sm text-muted">加载中</p>}
+                {board && boardLadder?.node === board.id && boardLadder.ladder.length === 0 && (
+                  <p className="text-sm text-muted">{board.name} 今天没有涨停</p>
+                )}
+                {board && boardLadder?.node === board.id && boardLadder.ladder.map((group) => (
+                  <div key={group.key}>
+                    <div className="mb-1 text-[12px] text-gold">{group.label} · {group.count}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {group.stocks.map((stock) => (
+                        <button key={stock.code} type="button" className="rounded-md bg-ink px-2 py-1 text-[12px] hover:bg-panel-2" onClick={() => onOpen(stock.code, stock.name)}>
+                          {stock.name}
+                          <span className="num ml-1 text-muted">{stock.first_time?.slice(0, 5)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </>
+            )}
           </div>
         )}
         {tab === "资金" && (

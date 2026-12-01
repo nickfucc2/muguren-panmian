@@ -691,6 +691,11 @@ def median(values: list[float]) -> float | None:
     return (ordered[mid - 1] + ordered[mid]) / 2
 
 
+def ladder_for_members(rows: list[dict], codes: set[str]) -> list[dict]:
+    """板块内梯队：只留这个板块成分里的涨停，高度仍按连板数。"""
+    return ladder_groups([row for row in rows if row.get("code") in codes])
+
+
 def ladder_groups(rows: list[dict]) -> list[dict]:
     buckets: dict[str, list] = {"4": [], "3": [], "2": [], "1": []}
     labels = {"4": "4连板及以上", "3": "3连板", "2": "2连板", "1": "首板"}
