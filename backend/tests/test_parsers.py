@@ -17,6 +17,7 @@ from app.parsers import (
     shenwan_family,
     shenwan_level1_nodes,
     shenwan_level2_children,
+    shenwan_level3_nodes,
     summarize_shenwan_board,
 )
 from datetime import datetime
@@ -263,6 +264,36 @@ def test_shenwan_level2_drilldown_follows_parent_code():
         assert "没有这个申万一级" in str(exc)
     else:
         raise AssertionError("不存在的一级不应返回别的行业")
+
+
+def test_shenwan_level3_requires_the_2021_catalog():
+    rows = [
+        {"id": "sw3_240302", "name": "铜", "path": "A股/申万三级/铜"},
+        {"id": "sw3_240301", "name": "铝", "path": "A股/申万三级/铝"},
+        {"id": "sw3_240401", "name": "黄金", "path": "A股/申万三级/黄金"},
+        {"id": "sw3_240603", "name": "锂", "path": "A股/申万三级/锂"},
+        {"id": "sw3_240202", "name": "磁性材料", "path": "A股/申万三级/磁性材料"},
+        {"id": "sw3_770302", "name": "医美服务", "path": "A股/申万三级/医美服务"},
+    ]
+    for index in range(280):
+        rows.append({"id": f"sw3_110{index:03d}", "name": f"三级{index}", "path": f"A股/申万三级/三级{index}"})
+    picked = shenwan_level3_nodes(rows)
+    assert picked[0]["name"] == "铜"
+    assert len(picked) == 286
+    poisoned = rows + [{"id": "sw3_999999", "name": "玻璃行业", "path": "A股/申万三级/玻璃行业"}]
+    try:
+        shenwan_level3_nodes(poisoned)
+    except ValueError as exc:
+        assert "申万2021三级" in str(exc)
+    else:
+        raise AssertionError("混进新浪行业名时不能当成申万三级")
+    short = [row for row in rows if row["name"] != "医美服务"]
+    try:
+        shenwan_level3_nodes(short)
+    except ValueError as exc:
+        assert "申万2021三级" in str(exc)
+    else:
+        raise AssertionError("缺 2021 三级特征名时不能通过")
 
 
 def test_board_ladder_keeps_only_member_limit_ups():

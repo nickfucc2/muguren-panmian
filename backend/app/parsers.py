@@ -534,6 +534,15 @@ SHENWAN_2021_LEVEL2_MARKERS = frozenset({
     "白酒Ⅱ",
     "IT服务Ⅱ",
 })
+# 2021 版三级才有的名称。用来确认目录不是新浪自有行业。
+SHENWAN_2021_LEVEL3_MARKERS = frozenset({
+    "铜",
+    "铝",
+    "黄金",
+    "锂",
+    "磁性材料",
+    "医美服务",
+})
 
 
 def is_shenwan_2021_level1(names: set[str]) -> bool:
@@ -552,6 +561,23 @@ def shenwan_level1_nodes(catalog_rows: list[dict]) -> list[dict]:
     names = {str(row.get("name") or "") for row in picked}
     if not is_shenwan_2021_level1(names):
         raise ValueError("板块目录不是申万2021一级")
+    return picked
+
+
+def shenwan_level3_nodes(catalog_rows: list[dict]) -> list[dict]:
+    picked = []
+    for row in catalog_rows:
+        node_id = str(row.get("id") or "")
+        path = str(row.get("path") or "")
+        if node_id.startswith("sw3_") and "申万三级" in path:
+            picked.append(row)
+    names = {str(row.get("name") or "") for row in picked}
+    if (
+        not 280 <= len(picked) <= 380
+        or not SHENWAN_2021_LEVEL3_MARKERS <= names
+        or "玻璃行业" in names
+    ):
+        raise ValueError("板块目录不是申万2021三级")
     return picked
 
 

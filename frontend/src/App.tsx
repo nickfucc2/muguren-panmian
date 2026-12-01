@@ -224,10 +224,16 @@ export default function App() {
   useEffect(() => {
     if (mode !== "board" || boards.length === 0) return
     if (boards.some((item) => item.kind !== kind)) return
+    // 二级行不在一级榜里。不要因为选不中而改回涨幅第一的一级板块。
+    if (level2Parent && kind === "industry") {
+      if (selection?.id === level2Parent.id) return
+      if (selection && level2Boards.some((item) => item.id === selection.id)) return
+      return
+    }
     if (selection && selection.kind === kind && boards.some((item) => item.id === selection.id)) return
     const first = boards[0]
     setSelection({ id: first.id, name: first.name, kind })
-  }, [boards, kind, mode, selection])
+  }, [boards, kind, mode, selection, level2Parent, level2Boards])
 
   const boardId = selection?.id || ""
   const watchKey = mode === "watch" ? stars.join(",") : ""
@@ -396,8 +402,12 @@ export default function App() {
               setLevel2Parent(board)
               setLevel2Boards([])
               setLevel2Error("")
+              setSelection({ id: board.id, name: board.name, kind: "industry" })
             }}
             onBack={() => {
+              if (level2Parent) {
+                setSelection({ id: level2Parent.id, name: level2Parent.name, kind: "industry" })
+              }
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")

@@ -181,7 +181,7 @@ export function StockTable({
                 </th>
               ))}
               <th className="font-normal" title="只有今日涨停池提供连板和几天几板">连板</th>
-              <th className="font-normal">细分</th>
+              <th className="font-normal" title="申万2021三级。对不上的留空，不用当前板块名，也不用涨停池里的二级简称">申万三级</th>
             </tr>
           </thead>
           <tbody>
@@ -213,7 +213,7 @@ export function StockTable({
                 <td className="num">{amount(row.amount)}</td>
                 <td className="num">{row.amount_rank ?? "—"}</td>
                 <td className="text-gold">{row.limit_text || "—"}</td>
-                <td className="text-muted">{row.industry_name || (mode === "board" ? boardName : "—")}</td>
+                <td className="text-muted">{row.industry_name || "—"}</td>
               </tr>
             ))}
             {rows.length === 0 && (

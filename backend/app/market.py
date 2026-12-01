@@ -39,6 +39,7 @@ from app.parsers import (
     shenwan_family,
     shenwan_level1_nodes,
     shenwan_level2_children,
+    shenwan_level3_nodes,
     summarize_moves,
     summarize_shenwan_board,
     tencent_symbol,
@@ -86,6 +87,9 @@ class Hub:
         self.em_host: str | None = None
         self.board_meta: dict[str, dict] = {}
         self.sw_members: dict[str, tuple[float, list, bool]] = {}
+        self.sw3_map: dict[str, str] = {}
+        self.sw3_family_at: dict[str, float] = {}
+        self.sw3_tasks: dict[str, asyncio.Task] = {}
         self.ths_history: dict[str, tuple[float, list, list]] = {}
 
     async def aclose(self) -> None:
@@ -735,7 +739,6 @@ def _score_rows(hub: Hub, rows: list[dict], pools: dict | None, industry_pct, in
                 broken = 0
         if zt_row is not None:
             row["limit_text"] = board_text(zt_row)
-            row["industry_name"] = zt_row.get("industry") or row.get("industry_name")
         else:
             row["limit_text"] = None
         row["adapt"] = compute_adapt(AdaptInput(
@@ -785,6 +788,71 @@ def _summary(rows: list[dict], pools: dict | None) -> dict:
     }
 
 
+async def _load_level3_family(hub: Hub, family: str | None) -> None:
+    """只拉一个申万一级下面的三级成分。全市场那一档不在个股请求里等。"""
+    catalog = await _load_catalog(hub)
+    nodes = shenwan_level3_nodes(catalog)
+    if family:
+        nodes = [row for row in nodes if shenwan_family(str(row.get("id") or "")) == family]
+        if not nodes:
+            raise UpstreamError("申万三级", "这个行业没有申万三级")
+    semaphore = asyncio.Semaphore(6)
+    loaded = 0
+
+    async def load(node: dict):
+        nonlocal loaded
+        async with semaphore:
+            try:
+                stocks, _truncated = await _sina_stocks(hub, node["id"], 2, 100, "symbol")
+            except UpstreamError:
+                return
+            if not stocks:
+                return
+            loaded += 1
+            name = str(node.get("name") or "")
+            for stock in stocks:
+                code = stock.get("code")
+                if code and name and code not in hub.sw3_map:
+                    hub.sw3_map[code] = name
+
+    await asyncio.gather(*(load(node) for node in nodes))
+    if family:
+        if loaded < max(1, len(nodes) // 2):
+            raise UpstreamError("申万三级", "三级成分不完整，没有写入细分")
+        hub.sw3_family_at[family] = time.monotonic()
+        return
+    if loaded < 250 or len(hub.sw3_map) < 2500:
+        raise UpstreamError("申万三级", "三级成分不完整，没有写入细分")
+    hub.sw3_family_at["*"] = time.monotonic()
+
+
+async def _shenwan_level3_by_code(hub: Hub, family: str | None) -> dict[str, str]:
+    """股票代码到申万2021三级名称。同一级的对照缓存 6 小时。"""
+    key = family or "*"
+    fresh = hub.sw3_family_at.get(key)
+    if fresh and time.monotonic() - fresh < 6 * 3600:
+        return hub.sw3_map
+    task = hub.sw3_tasks.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(_load_level3_family(hub, family))
+        hub.sw3_tasks[key] = task
+    await task
+    return hub.sw3_map
+
+
+async def _attach_level3(hub: Hub, rows: list[dict], node: str | None) -> None:
+    family = shenwan_family(node) if node and str(node).startswith("sw") else None
+    if family is None:
+        names = hub.sw3_map
+    else:
+        try:
+            names = await _shenwan_level3_by_code(hub, family)
+        except (UpstreamError, ValueError):
+            names = hub.sw3_map
+    for row in rows:
+        row["industry_name"] = names.get(row["code"]) or ""
+
+
 async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None, scope: str) -> tuple[dict, bool]:
     info = session_info()
     if scope == "codes":
@@ -801,6 +869,11 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
 
     async def factory():
         truncated = False
+        early_level3: asyncio.Task | None = None
+        if scope == "board" and node and str(node).startswith("sw"):
+            family = shenwan_family(node)
+            if family:
+                early_level3 = asyncio.create_task(_shenwan_level3_by_code(hub, family))
         if scope == "codes":
             wanted = codes or []
             if not wanted:
@@ -918,6 +991,12 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
         except UpstreamError:
             pools = None
         _score_rows(hub, rows, pools, industry_pct, industry_note, leader, node if scope == "board" else None)
+        await _attach_level3(hub, rows, node if scope == "board" else None)
+        if early_level3 is not None:
+            try:
+                await early_level3
+            except (UpstreamError, ValueError):
+                pass
         summary = _summary(rows, pools)
         summary["vs_open"] = summary["vs_open"] if scope == "board" else None
         return {
