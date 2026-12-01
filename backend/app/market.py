@@ -23,7 +23,7 @@ from app.parsers import (
     parse_em_diff_flow,
     parse_fenbu,
     parse_flow_rows,
-    parse_lhb,
+    lhb_rows,
     parse_limit_pool,
     parse_minute,
     parse_node_catalog,
@@ -33,6 +33,7 @@ from app.parsers import (
     pinyin_keys,
     SHENWAN_LEVEL1_SOURCE,
     SHENWAN_LEVEL2_SOURCE,
+    expand_truncated_sw2,
     shenwan_family,
     shenwan_level1_nodes,
     shenwan_level2_children,
@@ -986,17 +987,37 @@ async def get_limits(hub: Hub) -> tuple[dict, bool]:
 
     async def factory():
         pools = await get_pools(hub)
+        names: set[str] = set()
+        try:
+            catalog = await _load_catalog(hub)
+            names = {
+                str(row.get("name") or "")
+                for row in catalog
+                if str(row.get("id") or "").startswith("sw2_") and "申万二级" in str(row.get("path") or "")
+            }
+        except UpstreamError:
+            names = set()
+
+        def label_rows(rows: list[dict]) -> list[dict]:
+            labeled = []
+            for row in rows:
+                raw = row.get("industry") or ""
+                full = expand_truncated_sw2(raw, names) if names else raw
+                labeled.append({**row, "industry": full or "未分类", "industry_raw": raw})
+            return labeled
+
+        zt_rows = label_rows(pools["zt"]["rows"])
         return {
             "quote_date": pools["zt"].get("quote_date"),
-            "zt": pools["zt"]["rows"],
-            "zb": pools["zb"]["rows"],
-            "dt": pools["dt"]["rows"],
+            "zt": zt_rows,
+            "zb": label_rows(pools["zb"]["rows"]),
+            "dt": label_rows(pools["dt"]["rows"]),
             "zt_total": pools["zt"].get("total"),
             "zb_total": pools["zb"].get("total"),
             "dt_total": pools["dt"].get("total"),
-            "ladder": ladder_groups(pools["zt"]["rows"]),
+            "ladder": ladder_groups(zt_rows),
             "source": "东方财富涨停专题",
-            "note": "连板高度来自涨停池的连板字段。日期参数经核验不会返回更早交易日，所以这里不是 20 日涨停次数。",
+            "note": "分类是涨停池里的申万二级简称。能唯一对上申万2021二级全称的已补全，对上多家的保留原文。",
         }
 
     return await hub.store.fetch("limits-view", ttl_for("heavy", info), factory, stale=900)
@@ -1092,9 +1113,10 @@ async def get_lhb(hub: Hub) -> tuple[dict, bool]:
             8,
             "东方财富龙虎榜",
         )
-        if not payload.get("success", True) and payload.get("code") not in {0, None}:
-            raise UpstreamError("东方财富龙虎榜", payload.get("message") or "龙虎榜查询失败")
-        rows = parse_lhb(payload)
+        try:
+            rows = lhb_rows(payload)
+        except ValueError as exc:
+            raise UpstreamError("东方财富龙虎榜", str(exc)) from exc
         return {
             "date": trade_date,
             "items": rows,

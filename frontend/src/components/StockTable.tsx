@@ -107,9 +107,9 @@ export function StockTable({
 
   const summary = list?.summary
   return (
-    <section className="mt-3 rounded-xl border border-line bg-panel">
-      <header className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
-        <div className="flex rounded-lg bg-ink p-0.5 text-sm">
+    <section className="flex min-h-0 flex-1 flex-col rounded-md border border-line bg-panel">
+      <header className="flex flex-wrap items-center gap-1.5 border-b border-line px-2 py-1">
+        <div className="flex rounded-md bg-ink p-0.5 text-[12px]">
           {([
             ["board", "板块成分"],
             ["market", "全市场"],
@@ -118,14 +118,14 @@ export function StockTable({
             <button
               key={id}
               type="button"
-              className={`rounded-md px-2.5 py-1 ${mode === id ? "bg-panel-2 text-paper" : "text-muted"}`}
+              className={`rounded px-2 py-0.5 ${mode === id ? "bg-panel-2 text-paper" : "text-muted"}`}
               onClick={() => onMode(id)}
             >
               {label}
             </button>
           ))}
         </div>
-        <div className="text-sm">
+        <div className="text-[13px]">
           {mode === "watch" ? "自选" : boardName || "个股"}
           {summary && <span className="ml-2 text-[12px] text-muted">涨 {summary.up} / 跌 {summary.down} / 平 {summary.flat}</span>}
         </div>
@@ -161,38 +161,38 @@ export function StockTable({
           <button type="button" className="rounded-md px-2 py-1 text-gold" onClick={onExplain}>适配度说明</button>
         </div>
       </header>
-      <p className="px-3 py-1.5 text-[11px] text-muted">
+      <p className="px-2 py-0.5 text-[11px] leading-4 text-muted">
         {stale ? "沿用稍早快照。 " : ""}
         {list?.slice_note || (loading ? "个股加载中" : "")}
         {list?.industry_note ? ` 板块比较：${list.industry_note}。` : ""}
         {error ? ` ${error}` : ""}
       </p>
-      <div className="scroll max-h-[560px] overflow-auto">
-        <table className="w-full min-w-[1100px] border-collapse text-left text-[13px]">
+      <div className="scroll min-h-0 flex-1 overflow-auto">
+        <table className="dense w-full min-w-[1080px] border-collapse text-left text-[12px]">
           <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
             <tr>
-              <th className="px-2 py-1.5 font-normal"> </th>
+              <th className="font-normal"> </th>
               {COLUMNS.map((column) => (
-                <th key={column.key} className="px-2 py-1.5 font-normal">
+                <th key={column.key} className="font-normal">
                   <button type="button" title={column.title} className="inline-flex items-center gap-1" onClick={() => toggle(column.key)}>
                     {column.label}
                     {sort.key === column.key ? (sort.dir === "desc" ? " ↓" : " ↑") : ""}
                   </button>
                 </th>
               ))}
-              <th className="px-2 py-1.5 font-normal" title="只有今日涨停池提供连板和几天几板">连板</th>
-              <th className="px-2 py-1.5 font-normal">细分</th>
+              <th className="font-normal" title="只有今日涨停池提供连板和几天几板">连板</th>
+              <th className="font-normal">细分</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((row) => (
               <tr key={row.code} className="cursor-pointer border-t border-line/70 hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
-                <td className="px-2">
+                <td>
                   <button
                     type="button"
                     aria-pressed={stars.includes(row.code)}
                     aria-label={stars.includes(row.code) ? "移出自选" : "加入自选"}
-                    className={`text-base ${stars.includes(row.code) ? "text-gold" : "text-muted"}`}
+                    className={`text-sm leading-none ${stars.includes(row.code) ? "text-gold" : "text-muted"}`}
                     onClick={(event) => {
                       event.stopPropagation()
                       onToggleStar(row.code)
@@ -201,19 +201,19 @@ export function StockTable({
                     {stars.includes(row.code) ? "★" : "☆"}
                   </button>
                 </td>
-                <td className="num px-2 text-muted">{row.code}</td>
-                <td className="px-2">{row.name}</td>
-                <td className="px-2"><ScoreMark adapt={row.adapt} /></td>
-                <td className={`num px-2 ${toneClass(row.pct)}`}>{pct(row.pct)}</td>
-                <td className={`num px-2 ${toneClass(row.speed)}`}>{pct(row.speed)}</td>
-                <td className="num px-2">{row.turnover == null ? "—" : `${num(row.turnover)}%`}</td>
-                <td className="num px-2">{num(row.volume_ratio)}</td>
-                <td className="num px-2">{row.amplitude == null ? "—" : `${num(row.amplitude)}%`}</td>
-                <td className="num px-2">{yi(row.float_mv)}</td>
-                <td className="num px-2">{amount(row.amount)}</td>
-                <td className="num px-2">{row.amount_rank ?? "—"}</td>
-                <td className="px-2 text-gold">{row.limit_text || "—"}</td>
-                <td className="px-2 text-muted">{row.industry_name || (mode === "board" ? boardName : "—")}</td>
+                <td className="num text-muted">{row.code}</td>
+                <td>{row.name}</td>
+                <td><ScoreMark adapt={row.adapt} /></td>
+                <td className={`num ${toneClass(row.pct)}`}>{pct(row.pct)}</td>
+                <td className={`num ${toneClass(row.speed)}`}>{pct(row.speed)}</td>
+                <td className="num">{row.turnover == null ? "—" : `${num(row.turnover)}%`}</td>
+                <td className="num">{num(row.volume_ratio)}</td>
+                <td className="num">{row.amplitude == null ? "—" : `${num(row.amplitude)}%`}</td>
+                <td className="num">{yi(row.float_mv)}</td>
+                <td className="num">{amount(row.amount)}</td>
+                <td className="num">{row.amount_rank ?? "—"}</td>
+                <td className="text-gold">{row.limit_text || "—"}</td>
+                <td className="text-muted">{row.industry_name || (mode === "board" ? boardName : "—")}</td>
               </tr>
             ))}
             {rows.length === 0 && (

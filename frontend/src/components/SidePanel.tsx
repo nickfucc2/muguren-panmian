@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
-import type { Flow, Lhb, Limits, Move, Recap, Session, Unusual } from "../types"
+import type { Flow, Lhb, LimitRow, Limits, Move, Recap, Session, Unusual } from "../types"
 
 const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "复盘"] as const
 type Tab = (typeof TABS)[number]
@@ -40,7 +40,11 @@ export function SidePanel({
   const [unusual, setUnusual] = useState<Unusual | null>(null)
   const [recap, setRecap] = useState<Recap | null>(null)
   const [poolTab, setPoolTab] = useState<"zt" | "zb" | "dt">("zt")
-  const [error, setError] = useState("")
+  const [poolGrouped, setPoolGrouped] = useState(true)
+  const [openGroup, setOpenGroup] = useState<string | null>(null)
+  const [limitsError, setLimitsError] = useState("")
+  const [lhbError, setLhbError] = useState("")
+  const [unusualError, setUnusualError] = useState("")
   const [flowError, setFlowError] = useState("")
 
   const heavy = session?.polls.heavy
@@ -56,20 +60,21 @@ export function SidePanel({
         timer = window.setTimeout(run, 1500)
         return
       }
-      try {
-        const [limitRes, lhbRes, unusualRes] = await Promise.all([
-          api<Limits>("/api/limits"),
-          api<Lhb>("/api/lhb"),
-          api<Unusual>("/api/unusual"),
-        ])
-        if (dead) return
-        setLimits(limitRes.data)
-        setLhb(lhbRes.data)
-        setUnusual(unusualRes.data)
-        setError("")
-      } catch (err) {
-        if (!dead) setError(err instanceof Error ? err.message : "侧栏加载失败")
+      const take = async <T,>(path: string, apply: (data: T) => void, fail: (message: string) => void) => {
+        try {
+          const res = await api<T>(path)
+          if (dead) return
+          apply(res.data)
+          fail("")
+        } catch (err) {
+          if (!dead) fail(err instanceof Error ? err.message : "加载失败")
+        }
       }
+      await Promise.all([
+        take<Limits>("/api/limits", setLimits, setLimitsError),
+        take<Lhb>("/api/lhb", setLhb, setLhbError),
+        take<Unusual>("/api/unusual", setUnusual, setUnusualError),
+      ])
       if (!dead) timer = window.setTimeout(run, heavy * 1000)
     }
     run()
@@ -116,49 +121,93 @@ export function SidePanel({
   }, [recapReady, phase])
 
   const pool = poolTab === "zt" ? limits?.zt : poolTab === "zb" ? limits?.zb : limits?.dt
+  const industryGroups = useMemo(() => {
+    const grouped = new Map<string, LimitRow[]>()
+    for (const row of pool || []) {
+      const key = row.industry || "未分类"
+      const list = grouped.get(key)
+      if (list) list.push(row)
+      else grouped.set(key, [row])
+    }
+    return [...grouped.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0], "zh"))
+  }, [pool])
 
   return (
-    <section className="rounded-xl border border-line bg-panel">
-      <div className="flex flex-wrap gap-1 border-b border-line px-2 py-2">
+    <section className="flex min-h-0 flex-1 flex-col rounded-md border border-line bg-panel">
+      <div className="flex flex-wrap gap-1 border-b border-line px-1.5 py-1">
         {TABS.map((item) => (
           <button
             key={item}
             type="button"
-            className={`rounded-md px-2 py-1 text-[13px] ${tab === item ? "bg-panel-2 text-paper" : "text-muted"}`}
+            className={`rounded px-1.5 py-0.5 text-[12px] ${tab === item ? "bg-panel-2 text-paper" : "text-muted"}`}
             onClick={() => setTab(item)}
           >
             {item}
           </button>
         ))}
       </div>
-      <div className="scroll max-h-[340px] overflow-auto">
-        {error && tab !== "复盘" && <p className="px-3 py-2 text-[12px] text-up">{error}</p>}
+      <div className="scroll min-h-0 flex-1 overflow-auto">
+        {limitsError && (tab === "涨跌停" || tab === "梯队") && <p className="px-3 py-2 text-[12px] text-up">{limitsError}</p>}
         {tab === "涨跌停" && (
           <div>
-            <div className="flex gap-1 px-3 py-2 text-[12px]">
+            <div className="flex flex-wrap items-center gap-1 px-2 py-1 text-[12px]">
               {([
                 ["zt", `涨停 ${limits?.zt_total ?? "—"}`],
                 ["zb", `炸板 ${limits?.zb_total ?? "—"}`],
                 ["dt", `跌停 ${limits?.dt_total ?? "—"}`],
               ] as const).map(([id, label]) => (
-                <button key={id} type="button" className={`rounded px-2 py-0.5 ${poolTab === id ? "bg-ink text-paper" : "text-muted"}`} onClick={() => setPoolTab(id)}>
+                <button key={id} type="button" className={`rounded px-2 py-0.5 ${poolTab === id ? "bg-ink text-paper" : "text-muted"}`} onClick={() => { setPoolTab(id); setOpenGroup(null) }}>
                   {label}
                 </button>
               ))}
+              <button type="button" className={`ml-auto rounded px-2 py-0.5 ${poolGrouped ? "bg-ink text-gold" : "text-muted"}`} onClick={() => setPoolGrouped((value) => !value)}>
+                {poolGrouped ? "按分类" : "按时间"}
+              </button>
             </div>
+            <p className="px-2 pb-1 text-[11px] leading-4 text-muted">{limits?.note}</p>
             {(pool || []).length === 0 && <p className="px-3 py-4 text-sm text-muted">{limits ? "这一池今天没有股票" : "加载中"}</p>}
-            <ul>
-              {(pool || []).map((row) => (
-                <li key={row.code}>
-                  <button type="button" className="flex w-full items-baseline gap-2 px-3 py-1 text-left text-[13px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
-                    <span className="num w-14 text-[11px] text-muted">{row.first_time || "—"}</span>
-                    <span className="w-20 truncate">{row.name}</span>
-                    <span className={`num ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
-                    <span className="ml-auto truncate text-[11px] text-muted">{row.industry}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            {poolGrouped ? (
+              <ul>
+                {industryGroups.map(([name, rows]) => (
+                  <li key={name} className="border-t border-line/70">
+                    <button
+                      type="button"
+                      className="flex w-full items-center gap-2 px-2 py-1 text-left text-[12px] hover:bg-panel-2"
+                      onClick={() => setOpenGroup((current) => current === name ? null : name)}
+                    >
+                      <span className="min-w-0 flex-1 truncate">{name}</span>
+                      <span className="num text-gold">{rows.length}家</span>
+                    </button>
+                    {openGroup === name && (
+                      <ul className="bg-ink/40">
+                        {rows.map((row) => (
+                          <li key={row.code}>
+                            <button type="button" className="flex w-full items-baseline gap-2 px-3 py-0.5 text-left text-[12px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
+                              <span className="num w-12 text-[11px] text-muted">{row.first_time?.slice(0, 5) || "—"}</span>
+                              <span className="truncate">{row.name}</span>
+                              <span className={`num ml-auto ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <ul>
+                {(pool || []).map((row) => (
+                  <li key={row.code}>
+                    <button type="button" className="flex w-full items-baseline gap-2 px-2 py-0.5 text-left text-[12px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
+                      <span className="num w-12 text-[11px] text-muted">{row.first_time?.slice(0, 5) || "—"}</span>
+                      <span className="w-16 truncate">{row.name}</span>
+                      <span className={`num ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
+                      <span className="ml-auto truncate text-[11px] text-muted">{row.industry}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
         {tab === "梯队" && (
@@ -209,6 +258,7 @@ export function SidePanel({
         )}
         {tab === "龙虎榜" && (
           <div>
+            {lhbError && <p className="px-3 py-2 text-[12px] text-up">{lhbError}</p>}
             <p className="px-3 py-2 text-[11px] text-muted">{lhb?.source} {lhb?.date}</p>
             {lhb && lhb.items.length === 0 && <p className="px-3 py-4 text-sm text-muted">{lhb.empty || "这一交易日没有龙虎榜"}</p>}
             <ul>
@@ -229,6 +279,7 @@ export function SidePanel({
         )}
         {tab === "精灵" && (
           <div>
+            {unusualError && <p className="px-3 py-2 text-[12px] text-up">{unusualError}</p>}
             <p className="px-3 py-2 text-[11px] leading-5 text-muted">{unusual?.live_note}</p>
             <div className="px-3 text-[12px] text-gold">刚刚</div>
             <MoveList items={unusual?.live || []} onOpen={onOpen} />

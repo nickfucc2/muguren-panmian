@@ -3,7 +3,7 @@ import { num } from "../format"
 
 export function BreadthBar({ data, error }: { data: Breadth | null; error: string }) {
   if (error && !data) {
-    return <p className="mt-3 rounded-xl border border-up/40 bg-panel px-3 py-3 text-sm text-up">{error}</p>
+    return <p className="mt-1.5 rounded-md border border-up/40 bg-panel px-2 py-1 text-[13px] text-up">{error}</p>
   }
   const cells = [
     ["上涨", data?.up],
@@ -16,18 +16,16 @@ export function BreadthBar({ data, error }: { data: Breadth | null; error: strin
     ["炸板率", data?.broken_rate == null ? null : `${data.broken_rate.toFixed(1)}%`],
   ] as const
   return (
-    <section className="mt-3 rounded-xl border border-line bg-panel px-3 py-2">
-      <div className="flex flex-wrap items-end gap-x-5 gap-y-2">
-        {cells.map(([label, value]) => (
-          <div key={label}>
-            <div className="text-[11px] text-muted">{label}</div>
-            <div className={`num text-base ${label === "上涨" || label === "涨停" ? "text-up" : label === "下跌" || label === "跌停" ? "text-down" : "text-paper"}`}>
-              {value == null ? "—" : typeof value === "number" ? num(value, 0) : value}
-            </div>
-          </div>
-        ))}
-      </div>
-      <p className="mt-1 text-[11px] text-muted">{data?.note || "涨跌家数加载中"}{error ? ` · ${error}` : ""}</p>
+    <section className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded-md border border-line bg-panel px-2 py-1" title={data?.note || ""}>
+      {cells.map(([label, value]) => (
+        <span key={label} className="text-[12px]">
+          <span className="text-muted">{label}</span>
+          <span className={`num ml-1 ${label === "上涨" || label === "涨停" ? "text-up" : label === "下跌" || label === "跌停" ? "text-down" : "text-paper"}`}>
+            {value == null ? "—" : typeof value === "number" ? num(value, 0) : value}
+          </span>
+        </span>
+      ))}
+      {error && <span className="text-[11px] text-up">{error}</span>}
     </section>
   )
 }

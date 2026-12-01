@@ -365,6 +365,20 @@ def board_text(row: dict) -> str | None:
     return None
 
 
+def lhb_rows(payload: dict) -> list[dict]:
+    """龙虎榜当天未公布时，东财会用 success=false 和「返回数据为空」，这是空列表，不是故障。"""
+    if not isinstance(payload, dict):
+        raise ValueError("龙虎榜格式异常")
+    message = str(payload.get("message") or "")
+    success = payload.get("success", True)
+    code = payload.get("code")
+    if success is False or code not in {0, None, "0"}:
+        if "为空" in message or payload.get("result") in (None, {}, []):
+            return []
+        raise ValueError(message or "龙虎榜查询失败")
+    return parse_lhb(payload)
+
+
 def parse_lhb(payload: dict) -> list[dict]:
     result = payload.get("result") or {}
     rows = result.get("data") or []
@@ -605,6 +619,19 @@ def summarize_shenwan_board(node: dict, stocks: list[dict], level: int = 1) -> d
         "stat_note": SHENWAN_LEVEL2_NOTE if level == 2 else SHENWAN_LEVEL1_NOTE,
         "level": 2 if level == 2 else 1,
     }
+
+
+def expand_truncated_sw2(label: str, official_names: set[str]) -> str:
+    """涨停池行业名经常被截断。只有能唯一对上申万二级全称时才补全。"""
+    text = (label or "").strip()
+    if not text or not official_names:
+        return text
+    if text in official_names:
+        return text
+    matches = [name for name in official_names if name.startswith(text)]
+    if len(matches) == 1:
+        return matches[0]
+    return text
 
 
 def node_kind(node_id: str) -> str | None:

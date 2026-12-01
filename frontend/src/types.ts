@@ -170,6 +170,7 @@ export interface LimitRow {
   seal: number | null
   broken: number | null
   industry: string
+  industry_raw?: string
   market: string
 }
 

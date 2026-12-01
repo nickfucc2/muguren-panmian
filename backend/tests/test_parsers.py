@@ -1,6 +1,7 @@
 from app.clock import session_info
 from app.parsers import (
     SHENWAN_2021_LEVEL1,
+    expand_truncated_sw2,
     board_text,
     is_shenwan_2021_level1,
     market_of,
@@ -11,6 +12,7 @@ from app.parsers import (
     parse_sina_industry_map,
     parse_sina_stock,
     parse_tencent_quotes,
+    lhb_rows,
     shenwan_family,
     shenwan_level1_nodes,
     shenwan_level2_children,
@@ -260,6 +262,34 @@ def test_shenwan_level2_drilldown_follows_parent_code():
         assert "没有这个申万一级" in str(exc)
     else:
         raise AssertionError("不存在的一级不应返回别的行业")
+
+
+def test_lhb_empty_message_is_an_empty_list():
+    assert lhb_rows({"success": False, "code": 9201, "message": "返回数据为空", "result": None}) == []
+    assert lhb_rows({
+        "success": True,
+        "result": {"data": [{
+            "SECURITY_CODE": "600519",
+            "SECURITY_NAME_ABBR": "贵州茅台",
+            "TRADE_DATE": "2026-11-28 00:00:00",
+            "EXPLANATION": "日涨幅偏离值达到7%",
+            "CHANGE_RATE": 7.2,
+            "CLOSE_PRICE": 1400,
+            "BILLBOARD_NET_AMT": 1,
+            "BILLBOARD_BUY_AMT": 2,
+            "BILLBOARD_SELL_AMT": 1,
+        }]},
+    })[0]["code"] == "600519"
+
+
+def test_truncated_limit_pool_industry_expands_only_when_unique():
+    names = {"计算机设备", "软件开发", "化学制药", "化学制品", "化学原料", "半导体", "汽车零部件"}
+    assert expand_truncated_sw2("计算机设", names) == "计算机设备"
+    assert expand_truncated_sw2("汽车零部", names) == "汽车零部件"
+    assert expand_truncated_sw2("半导体", names) == "半导体"
+    assert expand_truncated_sw2("化学", names) == "化学"
+    assert expand_truncated_sw2("玻璃行业", names) == "玻璃行业"
+    assert expand_truncated_sw2("", names) == ""
 
 
 def test_shenwan_board_summary_uses_constituents():

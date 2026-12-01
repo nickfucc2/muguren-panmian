@@ -34,9 +34,9 @@ export function BoardTable({
   onBack: () => void
 }) {
   return (
-    <section className="rounded-xl border border-line bg-panel">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2">
-        <div className="flex rounded-lg bg-ink p-0.5 text-sm">
+    <section className="flex min-h-0 flex-1 flex-col rounded-md border border-line bg-panel">
+      <header className="flex flex-wrap items-center justify-between gap-1 border-b border-line px-2 py-1">
+        <div className="flex rounded-md bg-ink p-0.5 text-[13px]">
           {(["industry", "concept"] as const).map((item) => (
             <button
               key={item}
@@ -60,12 +60,12 @@ export function BoardTable({
       </header>
       {error && <p className="px-3 py-4 text-sm text-up">{error}</p>}
       {!error && (
-        <div className="scroll max-h-[340px] overflow-auto">
-          <table className="w-full min-w-[760px] border-collapse text-left text-[13px]">
+        <div className="scroll min-h-0 flex-1 overflow-auto">
+          <table className="dense w-full min-w-[720px] border-collapse text-left text-[12px]">
             <thead className="sticky top-0 bg-panel text-[11px] text-muted">
               <tr>
                 {["名称", "涨", "跌", "平", "均涨幅", "较开盘", "涨速", "涨停", "炸板", "跌停", "领涨"].map((label) => (
-                  <th key={label} className="px-2 py-1.5 font-normal">{label}</th>
+                  <th key={label} className="font-normal">{label}</th>
                 ))}
               </tr>
             </thead>
@@ -76,7 +76,7 @@ export function BoardTable({
                   className={`cursor-pointer border-t border-line/70 hover:bg-panel-2 ${selectedId === item.id ? "bg-panel-2 shadow-[inset_3px_0_0_#c73e3a]" : ""}`}
                   onClick={() => onSelect(item)}
                 >
-                  <td className="px-2 py-1.5">
+                  <td>
                     <div className="flex items-center gap-2">
                       <span>{item.name}</span>
                       {kind === "industry" && !drillParent && (
@@ -94,16 +94,16 @@ export function BoardTable({
                     </div>
                     <div className="text-[11px] text-muted">{item.count == null ? "" : `${item.count} 家`}</div>
                   </td>
-                  <td className="num px-2 text-up">{cell(item.up)}</td>
-                  <td className="num px-2 text-down">{cell(item.down)}</td>
-                  <td className="num px-2 text-muted">{cell(item.flat)}</td>
-                  <td className={`num px-2 ${toneClass(item.pct)}`}>{pct(item.pct)}</td>
-                  <td className={`num px-2 ${toneClass(item.vs_open)}`}>{pct(item.vs_open)}</td>
-                  <td className={`num px-2 ${toneClass(item.speed)}`}>{pct(item.speed)}</td>
-                  <td className="num px-2">{cell(item.limit_up)}</td>
-                  <td className="num px-2">{cell(item.broken)}</td>
-                  <td className="num px-2">{cell(item.limit_down)}</td>
-                  <td className="px-2">
+                  <td className="num text-up">{cell(item.up)}</td>
+                  <td className="num text-down">{cell(item.down)}</td>
+                  <td className="num text-muted">{cell(item.flat)}</td>
+                  <td className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</td>
+                  <td className={`num ${toneClass(item.vs_open)}`}>{pct(item.vs_open)}</td>
+                  <td className={`num ${toneClass(item.speed)}`}>{pct(item.speed)}</td>
+                  <td className="num">{cell(item.limit_up)}</td>
+                  <td className="num">{cell(item.broken)}</td>
+                  <td className="num">{cell(item.limit_down)}</td>
+                  <td>
                     <span>{item.leader_name || "—"}</span>
                     <span className={`num ml-1 ${toneClass(item.leader_pct)}`}>{item.leader_pct == null ? "" : pct(item.leader_pct)}</span>
                   </td>

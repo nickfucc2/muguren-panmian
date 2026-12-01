@@ -353,10 +353,12 @@ export default function App() {
           setSelection({ id: hit.id, name: hit.name, kind: hit.kind, pinned: true })
         }}
       />
-      <main className="mx-auto max-w-[1680px] px-3 pb-10">
+      <main className="mx-auto max-w-[1680px] px-2 pb-4">
         <IndexStrip items={indices?.items || []} error={errors.indices} globalItems={globals} globalError={errors.global} />
         <BreadthBar data={breadth} error={errors.breadth} />
-        <div className="mt-3 grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.2fr)_minmax(340px,0.8fr)]">
+        <div className="mt-1.5 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-8.75rem)] xl:grid-cols-[minmax(440px,0.9fr)_minmax(0,1.2fr)]">
+          <div className="flex h-full min-h-0 flex-col gap-1.5">
+          <div className="flex min-h-[220px] min-w-0 flex-1 flex-col">
           <BoardTable
             kind={kind}
             items={shownBoards}
@@ -392,11 +394,16 @@ export default function App() {
               setSelection({ id: board.id, name: board.name, kind: board.kind })
             }}
           />
+          </div>
+          <div className="flex min-h-[180px] min-w-0 flex-1 flex-col">
           <SidePanel session={session} onOpen={(code, name) => setDrawer({ code, name })} />
-        </div>
+          </div>
+          </div>
+          <div className="flex h-full min-h-[420px] min-w-0 flex-col">
         {selection?.pinned && mode === "board" && !boards.some((board) => board.id === selection.id) && !level2Boards.some((board) => board.id === selection.id) && (
-          <p className="mt-3 text-[12px] text-muted">当前是搜索到的板块「{selection.name}」，不在上方涨幅榜里。</p>
+          <p className="mb-1 text-[12px] text-muted">当前是搜索到的板块「{selection.name}」，不在左侧榜单里。</p>
         )}
+        <div className="flex min-h-0 flex-1 flex-col">
         <StockTable
           key={`${mode}|${mode === "market" ? marketNode : selection?.id || "watch"}`}
           mode={mode}
@@ -416,7 +423,10 @@ export default function App() {
           onToggleStar={toggleStar}
           onExplain={() => setShowSpec(true)}
         />
-        <p className="mt-3 text-center text-[11px] text-muted">红涨绿跌。行情仅供复盘，不构成投资建议。</p>
+        </div>
+          </div>
+        </div>
+        <p className="mt-1.5 text-center text-[11px] text-muted">红涨绿跌。行情仅供复盘，不构成投资建议。</p>
       </main>
       {drawer && (
         <StockDrawer

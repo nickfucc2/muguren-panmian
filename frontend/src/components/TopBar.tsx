@@ -26,15 +26,12 @@ export function TopBar({
   const poll = session?.polls.indices
   return (
     <header className="sticky top-0 z-30 border-b border-line/80 bg-ink/90 backdrop-blur">
-      <div className="mx-auto flex max-w-[1680px] flex-wrap items-center gap-3 px-3 py-2.5">
-        <div className="flex items-center gap-2.5">
-          <span className="grid h-9 w-9 place-items-center rounded-md border border-seal text-base text-paper" aria-hidden="true">
+      <div className="mx-auto flex max-w-[1680px] flex-wrap items-center gap-2 px-3 py-1">
+        <div className="flex items-center gap-2">
+          <span className="grid h-7 w-7 place-items-center rounded border border-seal text-sm text-paper" aria-hidden="true">
             胜
           </span>
-          <div>
-            <div className="text-[15px] font-medium leading-5">胜赢工作台</div>
-            <div className="text-[11px] text-muted">短线看盘</div>
-          </div>
+          <div className="text-sm font-medium leading-none">胜赢工作台</div>
         </div>
         <div className="relative min-w-[220px] flex-1">
           <input
@@ -42,7 +39,7 @@ export function TopBar({
             onChange={(event) => onQuery(event.target.value)}
             placeholder="代码 / 名称 / 拼音"
             aria-label="搜索股票或板块"
-            className="w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm outline-none placeholder:text-muted"
+            className="w-full rounded-md border border-line bg-panel px-2 py-1 text-[13px] outline-none placeholder:text-muted"
           />
           {query.trim() && (
             <ul className="absolute z-40 mt-1 max-h-80 w-full overflow-auto rounded-lg border border-line bg-panel py-1 shadow-2xl" role="listbox">

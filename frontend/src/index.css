@@ -34,6 +34,12 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.dense th,
+.dense td {
+  padding: 1px 6px;
+  line-height: 1.25;
+}
+
 .scroll {
   scrollbar-color: #3c4636 transparent;
   scrollbar-width: thin;
