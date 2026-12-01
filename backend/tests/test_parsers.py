@@ -24,9 +24,6 @@ from app.parsers import (
     move_strength,
     dedupe_moves,
     limit_review_tables,
-    board_height_label,
-    limit_shape,
-    wind_focus,
 )
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -442,23 +439,3 @@ def test_limit_review_tables_group_height_industry_and_time():
     assert [row["label"] for row in review["by_height"]] == ["2板", "首板"]
     assert review["by_industry"][0]["name"] == "半导体" and review["by_industry"][0]["count"] == 2
     assert [row["code"] for row in review["by_time"]] == ["2", "1", "3"]
-
-
-def test_wind_focus_cards_and_shape_heuristics():
-    assert board_height_label(1) == "首板"
-    assert board_height_label(4) == "四板"
-    assert limit_shape({"first_time": "09:25:00", "broken": 0}) == "yizi"
-    assert limit_shape({"first_time": "10:01:00", "broken": 2}) == "t"
-    assert limit_shape({"first_time": "10:01:00", "broken": 0}) is None
-    zt = [
-        {"code": "1", "name": "甲", "boards": 2, "first_time": "09:25:00", "broken": 0, "industry": "半导体", "pct": 10},
-        {"code": "2", "name": "乙", "boards": 1, "first_time": "09:40:00", "broken": 1, "industry": "半导体", "pct": 10},
-        {"code": "3", "name": "丙", "boards": 1, "first_time": "10:02:00", "broken": 0, "industry": "白酒", "pct": 10},
-    ]
-    wind = wind_focus(zt, zt_total=3, zb_total=1, promoted=1, yesterday_total=10)
-    assert wind["summary"]["broken_rate"] == 25.0
-    assert wind["summary"]["promotion_rate"] == 10.0
-    assert wind["summary"]["auction_pct"] is None
-    assert wind["cards"][0]["name"] == "半导体" and wind["cards"][0]["count"] == 2
-    assert wind["cards"][0]["stocks"][0]["shape"] == "yizi"
-    assert wind["cards"][0]["stocks"][1]["shape"] == "t"

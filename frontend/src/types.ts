@@ -176,42 +176,6 @@ export interface LimitRow {
   industry: string
   industry_raw?: string
   market: string
-  board_label?: string
-  shape?: "yizi" | "t" | null
-}
-
-export interface WindStock {
-  code: string
-  name: string
-  boards?: number | null
-  board_label?: string
-  first_time?: string | null
-  pct?: number | null
-  shape?: "yizi" | "t" | null
-  broken?: number | null
-}
-
-export interface WindCard {
-  name: string
-  count: number
-  max_boards?: number
-  max_label?: string
-  stocks: WindStock[]
-}
-
-export interface WindFocus {
-  summary: {
-    zt_count: number | null
-    zb_count: number | null
-    broken_rate: number | null
-    promotion_rate: number | null
-    promoted?: number | null
-    yesterday_zt?: number | null
-    auction_pct: number | null
-  }
-  cards: WindCard[]
-  ladder: { key: string; label: string; count: number; stocks: LimitRow[] }[]
-  note: string
 }
 
 export interface Rhythm {
@@ -271,9 +235,6 @@ export interface LimitReview {
 
 export interface Limits {
   quote_date: string | null
-  scope?: "market" | "board"
-  node?: string | null
-  scope_name?: string | null
   zt: LimitRow[]
   zb: LimitRow[]
   dt: LimitRow[]
@@ -281,7 +242,6 @@ export interface Limits {
   zb_total: number | null
   dt_total: number | null
   ladder: { key: string; label: string; count: number; stocks: LimitRow[] }[]
-  wind?: WindFocus
   review?: LimitReview
   source: string
   note: string
