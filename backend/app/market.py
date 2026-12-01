@@ -38,6 +38,7 @@ from app.parsers import (
     dedupe_moves,
     limit_review_tables,
     move_strength,
+    wind_focus,
     pinyin_keys,
     SHENWAN_LEVEL1_SOURCE,
     SHENWAN_LEVEL2_SOURCE,
@@ -1461,8 +1462,56 @@ async def get_stock_detail(hub: Hub, code: str, industry_pct: float | None, lead
     return await hub.store.fetch(f"detail:{code}:{industry_pct}:{leader}", ttl_for("stocks", info), factory, stale=120)
 
 
-async def get_limits(hub: Hub) -> tuple[dict, bool]:
+async def _yesterday_zt_codes(hub: Hub) -> tuple[set[str], int | None]:
+    """昨涨停代码，用来估算晋级率。失败时返回空集。"""
     info = session_info()
+    trade_date = await _pool_date(hub)
+
+    async def factory():
+        payload = await _json(
+            hub,
+            "https://push2ex.eastmoney.com/getYesterdayZTPool",
+            {
+                "ut": "7eea3edcaed734bea9cbfc24409ed989",
+                "dpt": "wz.ztzt",
+                "Pageindex": 0,
+                "pagesize": 500,
+                "sort": "zs:desc",
+                "date": trade_date,
+            },
+            8,
+            "东方财富昨涨停",
+        )
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+            return {"codes": [], "total": 0}
+        pool = payload["data"].get("pool") or []
+        if not isinstance(pool, list):
+            return {"codes": [], "total": 0}
+        codes = []
+        for item in pool:
+            if not isinstance(item, dict):
+                continue
+            code = norm_code(item.get("c"))
+            if code:
+                codes.append(code)
+        total = payload["data"].get("tc")
+        try:
+            total_n = int(total) if total is not None else len(codes)
+        except (TypeError, ValueError):
+            total_n = len(codes)
+        return {"codes": codes, "total": total_n}
+
+    try:
+        data, _stale = await hub.store.fetch("pool-yesterday-zt", ttl_for("heavy", info), factory, stale=900)
+    except UpstreamError:
+        return set(), None
+    return set(data.get("codes") or []), data.get("total")
+
+
+async def get_limits(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
+    info = session_info()
+    node = clean_node(node) if node else None
+    cache_key = f"limits-view:{node or 'market'}"
 
     async def factory():
         pools = await get_pools(hub)
@@ -1486,22 +1535,92 @@ async def get_limits(hub: Hub) -> tuple[dict, bool]:
             return labeled
 
         zt_rows = label_rows(pools["zt"]["rows"])
+        zb_rows = label_rows(pools["zb"]["rows"])
+        dt_rows = label_rows(pools["dt"]["rows"])
+        zt_total = pools["zt"].get("total")
+        zb_total = pools["zb"].get("total")
+        dt_total = pools["dt"].get("total")
+        scope = "market"
+        scope_name = None
+        truncated = False
+        if node:
+            if node.startswith("sw3_"):
+                await _ensure_sw3_board(hub, node)
+            elif node.startswith("sw2_"):
+                family = shenwan_family(node)
+                if family:
+                    await get_boards(hub, "industry", parent=f"sw1_{family}000")
+            elif node.startswith("sw"):
+                await get_boards(hub, "industry")
+            elif node.startswith("ths_") and node not in hub.board_meta:
+                await get_boards(hub, "concept")
+            members = await _board_member_codes(hub, node)
+            if members is None:
+                raise UpstreamError("参数", "板块内风口只支持申万或概念板块")
+            zt_rows = [row for row in zt_rows if row.get("code") in members]
+            zb_rows = [row for row in zb_rows if row.get("code") in members]
+            dt_rows = [row for row in dt_rows if row.get("code") in members]
+            zt_total = len(zt_rows)
+            zb_total = len(zb_rows)
+            dt_total = len(dt_rows)
+            scope = "board"
+            scope_name = (hub.board_meta.get(node) or {}).get("name") or node
+            cached = hub.sw_members.get(node)
+            truncated = bool(cached[2]) if cached and len(cached) > 2 else False
+
+        yesterday_codes, yesterday_total = await _yesterday_zt_codes(hub)
+        promoted = None
+        if yesterday_codes:
+            promoted = sum(
+                1
+                for row in zt_rows
+                if row.get("code") in yesterday_codes and (row.get("boards") or 0) >= 2
+            )
+            # 板块内时昨涨停分母也只计成分更合理，但昨池无成分映射时仍用全市场昨涨停家数会偏小/偏大。
+            # 板块内：分母改为「昨涨停 ∩ 当前成分」。
+            if node and members is not None:
+                yesterday_total = len(yesterday_codes & members)
+                promoted = sum(
+                    1
+                    for row in zt_rows
+                    if row.get("code") in yesterday_codes and (row.get("boards") or 0) >= 2
+                )
+
         ladder = ladder_groups(zt_rows)
+        wind = wind_focus(
+            zt_rows,
+            zt_total=zt_total,
+            zb_total=zb_total,
+            promoted=promoted,
+            yesterday_total=yesterday_total,
+        )
+        note = (
+            "涨停风口按涨停池申万二级聚类；一字/T字为推断；晋级率对照东财昨涨停池。"
+            "公开源没有催化剂和个股涨停理由。"
+        )
+        if scope == "board":
+            note = f"当前只看「{scope_name}」成分。{note}"
+            if truncated:
+                note = "成分股可能未取全，板块内统计或少计。" + note
         return {
             "quote_date": pools["zt"].get("quote_date"),
+            "scope": scope,
+            "node": node,
+            "scope_name": scope_name,
             "zt": zt_rows,
-            "zb": label_rows(pools["zb"]["rows"]),
-            "dt": label_rows(pools["dt"]["rows"]),
-            "zt_total": pools["zt"].get("total"),
-            "zb_total": pools["zb"].get("total"),
-            "dt_total": pools["dt"].get("total"),
+            "zb": zb_rows,
+            "dt": dt_rows,
+            "zt_total": zt_total,
+            "zb_total": zb_total,
+            "dt_total": dt_total,
             "ladder": ladder,
+            "wind": wind,
             "review": limit_review_tables(zt_rows, ladder),
             "source": "东方财富涨停专题",
-            "note": "分类是涨停池里的申万二级简称。能唯一对上申万2021二级全称的已补全，对上多家的保留原文。",
+            "note": note,
         }
 
-    return await hub.store.fetch("limits-view", ttl_for("heavy", info), factory, stale=900)
+    return await hub.store.fetch(cache_key, ttl_for("heavy", info), factory, stale=900)
 
 
 async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:

@@ -182,9 +182,9 @@ async def rhythm(request: Request):
 
 
 @app.get("/api/limits")
-async def limits(request: Request):
+async def limits(request: Request, node: str = Query("")):
     try:
-        data, stale = await get_limits(hub_of(request))
+        data, stale = await get_limits(hub_of(request), node or None)
     except UpstreamError as exc:
         return fail(exc)
     return ok(data, stale, data.get("source") or "")

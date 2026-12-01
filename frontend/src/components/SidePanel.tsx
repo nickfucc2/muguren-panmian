@@ -1,10 +1,21 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
-import type { BoardLadder, Flow, Lhb, LimitReview, LimitRow, Limits, Move, Recap, Session, Unusual } from "../types"
+import type { Flow, Lhb, LimitReview, LimitRow, Limits, Move, Recap, Session, Unusual, WindStock } from "../types"
 
-const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "复盘"] as const
+const TABS = ["涨停风口", "资金", "龙虎榜", "精灵", "复盘"] as const
 type Tab = (typeof TABS)[number]
+type PoolTab = "wind" | "zb" | "dt"
+
+function ShapeMark({ shape }: { shape?: "yizi" | "t" | null }) {
+  if (shape === "yizi") {
+    return <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-up/70 text-[10px] text-up" title="推断一字涨停">一</span>
+  }
+  if (shape === "t") {
+    return <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-gold/70 text-[10px] text-gold" title="推断 T 字涨停">T</span>
+  }
+  return <span className="inline-block h-4 w-4 shrink-0" />
+}
 
 function MoveList({ items, onOpen }: { items: Move[]; onOpen: (code: string, name: string) => void }) {
   if (items.length === 0) return <p className="px-3 py-3 text-sm text-muted">这一栏暂时没有记录</p>
@@ -82,6 +93,18 @@ function ReviewBlock({ review, onOpen }: { review: LimitReview | undefined; onOp
   )
 }
 
+function WindStockRow({ row, onOpen }: { row: WindStock; onOpen: (code: string, name: string) => void }) {
+  return (
+    <button type="button" className="flex w-full items-center gap-1.5 px-2 py-1 text-left text-[12px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
+      <ShapeMark shape={row.shape} />
+      <span className="w-8 shrink-0 text-gold">{row.board_label || "首板"}</span>
+      <span className="num w-12 shrink-0 text-muted">{row.code}</span>
+      <span className="min-w-0 flex-1 truncate text-up">{row.name}</span>
+      <span className="num w-14 shrink-0 text-right text-muted">{row.first_time || "—"}</span>
+    </button>
+  )
+}
+
 export function SidePanel({
   session,
   board,
@@ -91,19 +114,16 @@ export function SidePanel({
   board: { id: string; name: string } | null
   onOpen: (code: string, name: string) => void
 }) {
-  const [tab, setTab] = useState<Tab>("涨跌停")
+  const [tab, setTab] = useState<Tab>("涨停风口")
   const [limits, setLimits] = useState<Limits | null>(null)
   const [flow, setFlow] = useState<Flow | null>(null)
   const [flowKind, setFlowKind] = useState<"industry" | "concept" | "stock">("industry")
   const [lhb, setLhb] = useState<Lhb | null>(null)
   const [unusual, setUnusual] = useState<Unusual | null>(null)
   const [recap, setRecap] = useState<Recap | null>(null)
-  const [poolTab, setPoolTab] = useState<"zt" | "zb" | "dt">("zt")
-  const [poolGrouped, setPoolGrouped] = useState(true)
-  const [openGroup, setOpenGroup] = useState<string | null>(null)
-  const [ladderScope, setLadderScope] = useState<"market" | "board">("market")
-  const [boardLadder, setBoardLadder] = useState<BoardLadder | null>(null)
-  const [boardLadderError, setBoardLadderError] = useState("")
+  const [poolTab, setPoolTab] = useState<PoolTab>("wind")
+  const [windScope, setWindScope] = useState<"market" | "board">("market")
+  const [openCard, setOpenCard] = useState<string | null>(null)
   const [limitsError, setLimitsError] = useState("")
   const [lhbError, setLhbError] = useState("")
   const [unusualError, setUnusualError] = useState("")
@@ -134,12 +154,16 @@ export function SidePanel({
           if (!dead) fail(err instanceof Error ? err.message : "加载失败")
         }
       }
+      const limitsPath =
+        windScope === "board" && boardId
+          ? `/api/limits?node=${encodeURIComponent(boardId)}`
+          : "/api/limits"
       const unusualPath =
         unusualScope === "board" && boardId
           ? `/api/unusual?node=${encodeURIComponent(boardId)}`
           : "/api/unusual"
       await Promise.all([
-        take<Limits>("/api/limits", setLimits, setLimitsError),
+        take<Limits>(limitsPath, setLimits, setLimitsError),
         take<Lhb>("/api/lhb", setLhb, setLhbError),
         take<Unusual>(unusualPath, setUnusual, setUnusualError),
       ])
@@ -150,35 +174,7 @@ export function SidePanel({
       dead = true
       window.clearTimeout(timer)
     }
-  }, [heavy, phase, unusualScope, boardId])
-  useEffect(() => {
-    if (!heavy || tab !== "梯队" || ladderScope !== "board" || !boardId) return
-    let dead = false
-    let timer = 0
-    const run = async () => {
-      if (document.hidden) {
-        timer = window.setTimeout(run, 1500)
-        return
-      }
-      try {
-        const res = await api<BoardLadder>(`/api/ladder?node=${encodeURIComponent(boardId)}`)
-        if (dead) return
-        setBoardLadder(res.data)
-        setBoardLadderError("")
-      } catch (err) {
-        if (!dead) {
-          setBoardLadder(null)
-          setBoardLadderError(err instanceof Error ? err.message : "板块梯队加载失败")
-        }
-      }
-      if (!dead) timer = window.setTimeout(run, heavy * 1000)
-    }
-    run()
-    return () => {
-      dead = true
-      window.clearTimeout(timer)
-    }
-  }, [boardId, heavy, ladderScope, phase, tab])
+  }, [heavy, phase, unusualScope, boardId, windScope])
 
   useEffect(() => {
     if (!heavy || tab !== "资金") return
@@ -216,10 +212,14 @@ export function SidePanel({
     }
   }, [recapReady, phase])
 
-  const pool = poolTab === "zt" ? limits?.zt : poolTab === "zb" ? limits?.zb : limits?.dt
-  const industryGroups = useMemo(() => {
+  const pool: LimitRow[] = poolTab === "zb" ? limits?.zb || [] : poolTab === "dt" ? limits?.dt || [] : []
+  const wind = limits?.wind
+  const summary = wind?.summary
+  const cards = wind?.cards || []
+
+  const poolGroups = useMemo(() => {
     const grouped = new Map<string, LimitRow[]>()
-    for (const row of pool || []) {
+    for (const row of pool) {
       const key = row.industry || "未分类"
       const list = grouped.get(key)
       if (list) list.push(row)
@@ -243,51 +243,142 @@ export function SidePanel({
         ))}
       </div>
       <div className="scroll min-h-0 flex-1 overflow-auto">
-        {limitsError && (tab === "涨跌停" || tab === "梯队") && <p className="px-3 py-2 text-[12px] text-up">{limitsError}</p>}
-        {tab === "涨跌停" && (
+        {limitsError && tab === "涨停风口" && <p className="px-3 py-2 text-[12px] text-up">{limitsError}</p>}
+        {tab === "涨停风口" && (
           <div>
             <div className="flex flex-wrap items-center gap-1 px-2 py-1 text-[12px]">
               {([
-                ["zt", `涨停 ${limits?.zt_total ?? "—"}`],
+                ["wind", `涨停风口 ${summary?.zt_count ?? limits?.zt_total ?? "—"}`],
                 ["zb", `炸板 ${limits?.zb_total ?? "—"}`],
                 ["dt", `跌停 ${limits?.dt_total ?? "—"}`],
               ] as const).map(([id, label]) => (
-                <button key={id} type="button" className={`rounded px-2 py-0.5 ${poolTab === id ? "bg-ink text-paper" : "text-muted"}`} onClick={() => { setPoolTab(id); setOpenGroup(null) }}>
+                <button
+                  key={id}
+                  type="button"
+                  className={`rounded px-2 py-0.5 ${poolTab === id ? "bg-ink text-paper" : "text-muted"}`}
+                  onClick={() => setPoolTab(id)}
+                >
                   {label}
                 </button>
               ))}
               <div className="ml-auto flex gap-1">
                 {([
-                  [false, "按时间"],
-                  [true, "按分类"],
-                ] as const).map(([grouped, label]) => (
+                  ["market", "全市场"],
+                  ["board", "板块内"],
+                ] as const).map(([id, label]) => (
                   <button
-                    key={label}
+                    key={id}
                     type="button"
-                    className={`rounded px-2 py-0.5 ${poolGrouped === grouped ? "bg-ink text-paper" : "bg-panel-2/50 text-muted/70"}`}
-                    onClick={() => setPoolGrouped(grouped)}
+                    className={`rounded px-2 py-0.5 ${windScope === id ? "bg-ink text-paper" : "bg-panel-2/50 text-muted/70"}`}
+                    onClick={() => setWindScope(id)}
                   >
                     {label}
                   </button>
                 ))}
               </div>
             </div>
-            <p className="px-2 pb-1 text-[11px] leading-4 text-muted">{limits?.note}</p>
-            {(pool || []).length === 0 && <p className="px-3 py-4 text-sm text-muted">{limits ? "这一池今天没有股票" : "加载中"}</p>}
-            {poolGrouped ? (
-              <ul>
-                {industryGroups.map(([name, rows]) => (
-                  <li key={name} className="border-t border-line/70">
-                    <button
-                      type="button"
-                      className="flex w-full items-center gap-2 px-2 py-1 text-left text-[12px] hover:bg-panel-2"
-                      onClick={() => setOpenGroup((current) => current === name ? null : name)}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{name}</span>
-                      <span className="num text-gold">{rows.length}家</span>
-                    </button>
-                    {openGroup === name && (
-                      <ul className="bg-ink/40">
+
+            {poolTab === "wind" && (
+              <>
+                <div className="mx-2 mb-1 grid grid-cols-2 gap-1 rounded-md bg-ink/60 px-2 py-1.5 text-[11px] sm:grid-cols-4">
+                  <div>
+                    <div className="text-muted">涨停</div>
+                    <div className="num text-paper">{summary?.zt_count ?? "—"}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted">晋级率</div>
+                    <div className="num text-paper">{summary?.promotion_rate == null ? "—" : `${summary.promotion_rate.toFixed(2)}%`}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted">炸板率</div>
+                    <div className="num text-paper">{summary?.broken_rate == null ? "—" : `${summary.broken_rate.toFixed(2)}%`}</div>
+                  </div>
+                  <div>
+                    <div className="text-muted">竞价涨幅</div>
+                    <div className="num text-muted">—</div>
+                  </div>
+                </div>
+                <p className="px-2 pb-1 text-[11px] leading-4 text-muted">
+                  {windScope === "board"
+                    ? board
+                      ? `当前板块：${limits?.scope_name || board.name}。`
+                      : "板块内需要先在左侧点一个申万或概念。"
+                    : ""}
+                  {wind?.note || limits?.note}
+                </p>
+                <div className="flex flex-wrap gap-2 px-2 pb-1 text-[11px] text-muted">
+                  <span className="inline-flex items-center gap-1"><ShapeMark shape="yizi" /> 一字（推断）</span>
+                  <span className="inline-flex items-center gap-1"><ShapeMark shape="t" /> T 字（推断）</span>
+                </div>
+                {windScope === "board" && !boardId && <p className="px-3 py-4 text-sm text-muted">先在左侧选择板块</p>}
+                {cards.length === 0 && !(windScope === "board" && !boardId) && (
+                  <p className="px-3 py-4 text-sm text-muted">{limits ? "这一范围今天没有涨停" : "加载中"}</p>
+                )}
+                <div className="space-y-2 px-2 pb-2">
+                  {cards.map((card) => {
+                    const open = openCard === card.name || cards.length <= 4
+                    return (
+                      <div key={card.name} className="overflow-hidden rounded-md border border-line/80 bg-panel-2/40">
+                        <button
+                          type="button"
+                          className="flex w-full items-center gap-2 bg-gold/10 px-2 py-1.5 text-left"
+                          onClick={() => setOpenCard((current) => (current === card.name ? null : card.name))}
+                        >
+                          <span className="min-w-0 flex-1 truncate text-[13px] text-paper">{card.name}</span>
+                          <span className="num shrink-0 text-[12px] text-gold">{card.count} 家</span>
+                          <span className="shrink-0 text-[11px] text-muted">高 {card.max_label}</span>
+                        </button>
+                        {open && (
+                          <ul className="border-t border-line/60">
+                            {card.stocks.map((row) => (
+                              <li key={row.code} className="border-t border-line/40">
+                                <WindStockRow row={row} onOpen={onOpen} />
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+                {(wind?.ladder || []).length > 0 && (
+                  <div className="border-t border-line px-2 py-2">
+                    <p className="mb-1 text-[12px] text-gold">连板高度（替代原梯队）</p>
+                    <div className="space-y-2">
+                      {(wind?.ladder || []).map((group) => (
+                        <div key={group.key}>
+                          <div className="mb-1 text-[12px] text-muted">{group.label} · {group.count}</div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {group.stocks.map((stock) => (
+                              <button key={stock.code} type="button" className="rounded-md bg-ink px-2 py-1 text-[12px] hover:bg-panel-2" onClick={() => onOpen(stock.code, stock.name)}>
+                                {stock.name}
+                                <span className="num ml-1 text-muted">{stock.first_time?.slice(0, 5)}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {(poolTab === "zb" || poolTab === "dt") && (
+              <>
+                <p className="px-2 pb-1 text-[11px] leading-4 text-muted">
+                  {windScope === "board" && board ? `当前只看「${limits?.scope_name || board.name}」成分。` : ""}
+                  {poolTab === "zb" ? "炸板来自东方财富炸板池。" : "跌停来自东方财富跌停池。"}
+                </p>
+                {pool.length === 0 && <p className="px-3 py-4 text-sm text-muted">{limits ? "这一池今天没有股票" : "加载中"}</p>}
+                <ul>
+                  {poolGroups.map(([name, rows]) => (
+                    <li key={name} className="border-t border-line/70">
+                      <div className="flex items-center gap-2 px-2 py-1 text-[12px]">
+                        <span className="min-w-0 flex-1 truncate text-paper">{name}</span>
+                        <span className="num text-gold">{rows.length}家</span>
+                      </div>
+                      <ul className="bg-ink/30">
                         {rows.map((row) => (
                           <li key={row.code}>
                             <button type="button" className="flex w-full items-baseline gap-2 px-3 py-0.5 text-left text-[12px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
@@ -298,84 +389,9 @@ export function SidePanel({
                           </li>
                         ))}
                       </ul>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <ul>
-                {(pool || []).map((row) => (
-                  <li key={row.code}>
-                    <button type="button" className="flex w-full items-baseline gap-2 px-2 py-0.5 text-left text-[12px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
-                      <span className="num w-12 text-[11px] text-muted">{row.first_time?.slice(0, 5) || "—"}</span>
-                      <span className="w-16 truncate">{row.name}</span>
-                      <span className={`num ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
-                      <span className="ml-auto truncate text-[11px] text-muted">{row.industry}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-        {tab === "梯队" && (
-          <div className="space-y-2 px-2 py-1.5">
-            <div className="flex gap-1 text-[12px]">
-              {([
-                ["market", "全市场"],
-                ["board", "板块内"],
-              ] as const).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`rounded px-2 py-0.5 ${ladderScope === id ? "bg-ink text-paper" : "bg-panel-2/50 text-muted/70"}`}
-                  onClick={() => setLadderScope(id)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            {ladderScope === "market" ? (
-              <>
-                <p className="text-[11px] leading-4 text-muted">全市场今天的涨停，按连板高度排。</p>
-                {(limits?.ladder || []).length === 0 && <p className="text-sm text-muted">{limits ? "今天没有涨停梯队" : "加载中"}</p>}
-                {(limits?.ladder || []).map((group) => (
-                  <div key={group.key}>
-                    <div className="mb-1 text-[12px] text-gold">{group.label} · {group.count}</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {group.stocks.map((stock) => (
-                        <button key={stock.code} type="button" className="rounded-md bg-ink px-2 py-1 text-[12px] hover:bg-panel-2" onClick={() => onOpen(stock.code, stock.name)}>
-                          {stock.name}
-                          <span className="num ml-1 text-muted">{stock.first_time?.slice(0, 5)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </>
-            ) : (
-              <>
-                <p className="text-[11px] leading-4 text-muted">
-                  {board ? `当前板块：${board.name}。${boardLadder?.note || ""}` : "先在左侧点一个申万或概念板块。"}
-                </p>
-                {boardLadderError && <p className="text-[12px] text-up">{boardLadderError}</p>}
-                {board && !boardLadderError && boardLadder?.node !== board.id && <p className="text-sm text-muted">加载中</p>}
-                {board && boardLadder?.node === board.id && boardLadder.ladder.length === 0 && (
-                  <p className="text-sm text-muted">{board.name} 今天没有涨停</p>
-                )}
-                {board && boardLadder?.node === board.id && boardLadder.ladder.map((group) => (
-                  <div key={group.key}>
-                    <div className="mb-1 text-[12px] text-gold">{group.label} · {group.count}</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {group.stocks.map((stock) => (
-                        <button key={stock.code} type="button" className="rounded-md bg-ink px-2 py-1 text-[12px] hover:bg-panel-2" onClick={() => onOpen(stock.code, stock.name)}>
-                          {stock.name}
-                          <span className="num ml-1 text-muted">{stock.first_time?.slice(0, 5)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
+                    </li>
+                  ))}
+                </ul>
               </>
             )}
           </div>
