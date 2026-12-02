@@ -1,16 +1,16 @@
 {
   "meta": {
-    "generated_at": "2026-12-02T02:56:52+00:00",
+    "generated_at": "2026-12-02T02:57:49+00:00",
     "score_version": "sy-adapt-1",
     "variant": "strategy-watch-hist",
     "days_requested": 250,
     "per_board": 40,
-    "pct_lo": 4.0,
+    "pct_lo": 3.0,
     "pct_hi": 8.0,
-    "n_stocks": 396,
+    "n_stocks": 399,
     "n_boards": 10,
-    "fetch_errors": 3,
-    "elapsed_sec": 18.0,
+    "fetch_errors": 0,
+    "elapsed_sec": 15.5,
     "march_source": "THS 883957 close_statuses",
     "limit_source": "daily-bar approximation"
   },
@@ -18,114 +18,125 @@
     "thresholds": {
       "min_board_zt": 3,
       "score_min": 80.0,
-      "pct_lo": 4.0,
+      "pct_lo": 3.0,
       "pct_hi": 8.0,
       "ladder_rule": "板块内至少两个不同连板高度（日线近似）"
     },
     "coverage": {
-      "n_rows": 98582,
+      "n_rows": 99332,
       "n_days": 250,
       "n_march_days": 67,
       "n_days_with_picks": 18,
-      "avg_picks_on_active_days": 1.39,
-      "march_board_score80_n": 232,
+      "avg_picks_on_active_days": 1.44,
+      "march_board_score80_n": 236,
       "march_board_score80_pct_median": 10.02,
-      "march_board_score80_in_band": 25,
-      "march_board_score80_in_5_7": 11,
-      "march_board_score80_in_4_8": 25
+      "march_board_score80_in_band": 26,
+      "march_board_score80_in_3_8": 26,
+      "march_board_score80_in_4_8": 25,
+      "march_board_score80_in_5_7": 11
     },
     "ablation": [
       {
         "label": "全样本",
-        "n": 98582,
+        "n": 99332,
         "n_days": 250,
-        "up_hit_rate": 0.4734,
-        "avg_ret_pct": 0.0885,
-        "median_ret_pct": -0.1444,
-        "avg_equal_weight_day_ret_pct": 0.0888,
+        "up_hit_rate": 0.4735,
+        "avg_ret_pct": 0.0888,
+        "median_ret_pct": -0.1435,
+        "avg_equal_weight_day_ret_pct": 0.0891,
         "day_hit_rate": 0.552
       },
       {
         "label": "仅进军日个股",
-        "n": 26414,
+        "n": 26615,
         "n_days": 67,
-        "up_hit_rate": 0.4562,
-        "avg_ret_pct": 0.1752,
-        "median_ret_pct": -0.2324,
-        "avg_equal_weight_day_ret_pct": 0.1746,
+        "up_hit_rate": 0.4564,
+        "avg_ret_pct": 0.1727,
+        "median_ret_pct": -0.2309,
+        "avg_equal_weight_day_ret_pct": 0.1722,
         "day_hit_rate": 0.5075
       },
       {
         "label": "仅板块涨停多+梯队",
-        "n": 4864,
+        "n": 4928,
         "n_days": 86,
-        "up_hit_rate": 0.5345,
-        "avg_ret_pct": 0.8013,
-        "median_ret_pct": 0.3547,
-        "avg_equal_weight_day_ret_pct": 0.5887,
-        "day_hit_rate": 0.6512
+        "up_hit_rate": 0.5434,
+        "avg_ret_pct": 0.9167,
+        "median_ret_pct": 0.4215,
+        "avg_equal_weight_day_ret_pct": 0.6377,
+        "day_hit_rate": 0.6395
       },
       {
         "label": "仅适配度≥80",
-        "n": 6902,
+        "n": 6930,
         "n_days": 250,
-        "up_hit_rate": 0.5048,
-        "avg_ret_pct": 0.6209,
-        "median_ret_pct": 0.0619,
-        "avg_equal_weight_day_ret_pct": 0.5783,
-        "day_hit_rate": 0.576
+        "up_hit_rate": 0.5035,
+        "avg_ret_pct": 0.6152,
+        "median_ret_pct": 0.0491,
+        "avg_equal_weight_day_ret_pct": 0.568,
+        "day_hit_rate": 0.58
       },
       {
-        "label": "仅涨幅4%~8%",
-        "n": 7796,
+        "label": "仅涨幅3%~8%",
+        "n": 12217,
+        "n_days": 250,
+        "up_hit_rate": 0.4495,
+        "avg_ret_pct": -0.0497,
+        "median_ret_pct": -0.4401,
+        "avg_equal_weight_day_ret_pct": 0.0109,
+        "day_hit_rate": 0.536
+      },
+      {
+        "label": "≥80 且 3%~8%",
+        "n": 3052,
         "n_days": 249,
-        "up_hit_rate": 0.4545,
-        "avg_ret_pct": 0.0188,
-        "median_ret_pct": -0.4077,
-        "avg_equal_weight_day_ret_pct": 0.079,
-        "day_hit_rate": 0.5221
+        "up_hit_rate": 0.4397,
+        "avg_ret_pct": -0.1006,
+        "median_ret_pct": -0.6126,
+        "avg_equal_weight_day_ret_pct": -0.0256,
+        "day_hit_rate": 0.5261
       },
       {
-        "label": "≥80 且 4%~8%",
-        "n": 2622,
-        "n_days": 248,
-        "up_hit_rate": 0.4428,
-        "avg_ret_pct": -0.0997,
-        "median_ret_pct": -0.5898,
-        "avg_equal_weight_day_ret_pct": 0.0453,
-        "day_hit_rate": 0.5
-      },
-      {
-        "label": "进军 + ≥80 + 4%~8%",
-        "n": 733,
+        "label": "进军 + ≥80 + 3%~8%",
+        "n": 789,
         "n_days": 67,
-        "up_hit_rate": 0.4584,
-        "avg_ret_pct": 0.2038,
-        "median_ret_pct": -0.4103,
-        "avg_equal_weight_day_ret_pct": 0.2615,
-        "day_hit_rate": 0.4925
+        "up_hit_rate": 0.455,
+        "avg_ret_pct": 0.2014,
+        "median_ret_pct": -0.4272,
+        "avg_equal_weight_day_ret_pct": 0.2542,
+        "day_hit_rate": 0.5075
       },
       {
         "label": "完整策略",
-        "n": 25,
+        "n": 26,
         "n_days": 18,
-        "up_hit_rate": 0.6,
-        "avg_ret_pct": 0.8852,
-        "median_ret_pct": 0.5046,
-        "avg_equal_weight_day_ret_pct": 1.0116,
+        "up_hit_rate": 0.6154,
+        "avg_ret_pct": 1.2372,
+        "median_ret_pct": 1.4444,
+        "avg_equal_weight_day_ret_pct": 1.1313,
         "day_hit_rate": 0.5556
       }
     ],
     "sensitivity": [
       {
         "label": "进军+板块合格+≥80",
-        "n": 232,
-        "n_days": 30,
-        "up_hit_rate": 0.6164,
-        "avg_ret_pct": 1.9418,
-        "median_ret_pct": 1.5362,
-        "avg_equal_weight_day_ret_pct": 2.0847,
-        "day_hit_rate": 0.7333
+        "n": 236,
+        "n_days": 31,
+        "up_hit_rate": 0.6229,
+        "avg_ret_pct": 2.0039,
+        "median_ret_pct": 1.5584,
+        "avg_equal_weight_day_ret_pct": 2.1983,
+        "day_hit_rate": 0.7419
+      },
+      {
+        "label": "进军+板块合格+≥80+涨幅3%~8%",
+        "n": 26,
+        "n_days": 18,
+        "up_hit_rate": 0.6154,
+        "avg_ret_pct": 1.2372,
+        "median_ret_pct": 1.4444,
+        "avg_equal_weight_day_ret_pct": 1.1313,
+        "day_hit_rate": 0.5556
       },
       {
         "label": "进军+板块合格+≥80+涨幅4%~8%",
@@ -148,47 +159,37 @@
         "day_hit_rate": 0.5
       },
       {
-        "label": "进军+板块合格+≥80+涨幅3%~8%",
-        "n": 26,
-        "n_days": 18,
-        "up_hit_rate": 0.6154,
-        "avg_ret_pct": 1.2372,
-        "median_ret_pct": 1.4444,
-        "avg_equal_weight_day_ret_pct": 1.1313,
-        "day_hit_rate": 0.5556
+        "label": "进军+板块合格+≥80（不限涨幅）",
+        "n": 236,
+        "n_days": 31,
+        "up_hit_rate": 0.6229,
+        "avg_ret_pct": 2.0039,
+        "median_ret_pct": 1.5584,
+        "avg_equal_weight_day_ret_pct": 2.1983,
+        "day_hit_rate": 0.7419
       },
       {
-        "label": "进军+板块合格+≥80+涨幅5%~9.5%",
-        "n": 38,
-        "n_days": 21,
-        "up_hit_rate": 0.4737,
-        "avg_ret_pct": 0.0607,
-        "median_ret_pct": -0.112,
-        "avg_equal_weight_day_ret_pct": 0.3367,
-        "day_hit_rate": 0.4762
-      },
-      {
-        "label": "进军+板块合格+涨幅4%~8%",
-        "n": 405,
-        "n_days": 30,
-        "up_hit_rate": 0.521,
-        "avg_ret_pct": 0.8346,
-        "median_ret_pct": 0.1799,
-        "avg_equal_weight_day_ret_pct": 0.8145,
-        "day_hit_rate": 0.6333
+        "label": "进军+板块合格+涨幅3%~8%",
+        "n": 582,
+        "n_days": 31,
+        "up_hit_rate": 0.5223,
+        "avg_ret_pct": 0.6946,
+        "median_ret_pct": 0.1955,
+        "avg_equal_weight_day_ret_pct": 0.7729,
+        "day_hit_rate": 0.6452
       },
       {
         "label": "进军+板块合格",
-        "n": 1778,
-        "n_days": 30,
-        "up_hit_rate": 0.5388,
-        "avg_ret_pct": 0.8913,
-        "median_ret_pct": 0.3581,
-        "avg_equal_weight_day_ret_pct": 0.8392,
-        "day_hit_rate": 0.7333
+        "n": 1827,
+        "n_days": 31,
+        "up_hit_rate": 0.5479,
+        "avg_ret_pct": 0.9398,
+        "median_ret_pct": 0.4181,
+        "avg_equal_weight_day_ret_pct": 0.9154,
+        "day_hit_rate": 0.7419
       }
     ],
-    "strategy_vs_all_hit_lift": 0.1266,
+    "strategy_vs_all_hit_lift": 0.1419,
     "selected_examples": [
       {
         "date": "2025-12-19",
@@ -391,6 +392,6 @@
         "board_zt": 3
       }
     ],
-    "verdict": "完整策略样本过少（n=25），无法下结论；4%~8% 与「板块涨停多+高分」很少同时出现，因为合格板块里的高分股中位涨幅往往已接近涨停。"
+    "verdict": "完整策略样本过少（n=26），无法下结论；3%~8% 与「板块涨停多+高分」很少同时出现，因为合格板块里的高分股中位涨幅往往已接近涨停。"
   }
 }

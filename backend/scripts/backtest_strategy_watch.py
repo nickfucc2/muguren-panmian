@@ -46,7 +46,7 @@ OUT_MD = ROOT / "backtests" / "strategy-watch-hist.md"
 # 策略阈值默认值；可用命令行覆盖涨幅带
 MIN_BOARD_ZT = 3
 SCORE_MIN = 80.0
-PCT_LO = 4.0
+PCT_LO = 3.0
 PCT_HI = 8.0
 
 
@@ -343,11 +343,11 @@ def summarize(picks: list[dict], day_stats: list[dict], *, pct_lo: float, pct_hi
     # 灵敏度：完整策略样本过少时，看仍保留策略精神的放宽版
     sens_defs = [
         ("进军+板块合格+≥80", lambda r: r["march"] and r["board_ok"] and r["score_ok"]),
+        ("进军+板块合格+≥80+涨幅3%~8%", lambda r: r["march"] and r["board_ok"] and r["score_ok"] and 3 <= r["pct"] <= 8),
         ("进军+板块合格+≥80+涨幅4%~8%", lambda r: r["march"] and r["board_ok"] and r["score_ok"] and 4 <= r["pct"] <= 8),
         ("进军+板块合格+≥80+涨幅5%~7%", lambda r: r["march"] and r["board_ok"] and r["score_ok"] and 5 <= r["pct"] <= 7),
-        ("进军+板块合格+≥80+涨幅3%~8%", lambda r: r["march"] and r["board_ok"] and r["score_ok"] and 3 <= r["pct"] <= 8),
-        ("进军+板块合格+≥80+涨幅5%~9.5%", lambda r: r["march"] and r["board_ok"] and r["score_ok"] and 5 <= r["pct"] <= 9.5),
-        ("进军+板块合格+涨幅4%~8%", lambda r: r["march"] and r["board_ok"] and 4 <= r["pct"] <= 8),
+        ("进军+板块合格+≥80（不限涨幅）", lambda r: r["march"] and r["board_ok"] and r["score_ok"]),
+        ("进军+板块合格+涨幅3%~8%", lambda r: r["march"] and r["board_ok"] and 3 <= r["pct"] <= 8),
         ("进军+板块合格", lambda r: r["march"] and r["board_ok"]),
     ]
     sensitivity = [_subset_stats([r for r in picks if pred(r)], label) for label, pred in sens_defs]
@@ -385,8 +385,9 @@ def summarize(picks: list[dict], day_stats: list[dict], *, pct_lo: float, pct_hi
             "march_board_score80_n": len(march_board_score),
             "march_board_score80_pct_median": round(pcts[len(pcts) // 2], 2) if pcts else None,
             "march_board_score80_in_band": sum(1 for r in march_board_score if pct_lo <= r["pct"] <= pct_hi),
-            "march_board_score80_in_5_7": sum(1 for r in march_board_score if 5 <= r["pct"] <= 7),
+            "march_board_score80_in_3_8": sum(1 for r in march_board_score if 3 <= r["pct"] <= 8),
             "march_board_score80_in_4_8": sum(1 for r in march_board_score if 4 <= r["pct"] <= 8),
+            "march_board_score80_in_5_7": sum(1 for r in march_board_score if 5 <= r["pct"] <= 7),
         },
         "ablation": abl,
         "sensitivity": sensitivity,
@@ -453,8 +454,8 @@ def render_md(meta: dict, summary: dict) -> str:
             f"- 判定：{summary.get('verdict')}",
             f"- 进军且板块合格且≥80 的样本数：**{summary['coverage'].get('march_board_score80_n')}**，"
             f"落在 {pct_lo:g}%~{pct_hi:g}%：**{summary['coverage'].get('march_board_score80_in_band')}** 条，"
-            f"落在 5%~7%：**{summary['coverage'].get('march_board_score80_in_5_7')}** 条，"
-            f"落在 4%~8%：**{summary['coverage'].get('march_board_score80_in_4_8')}** 条；"
+            f"落在 4%~8%：**{summary['coverage'].get('march_board_score80_in_4_8')}** 条，"
+            f"落在 5%~7%：**{summary['coverage'].get('march_board_score80_in_5_7')}** 条；"
             f"该子集涨幅中位数 **{summary['coverage'].get('march_board_score80_pct_median')}%**。",
             "",
             "## 放宽版灵敏度",
