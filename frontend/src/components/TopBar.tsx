@@ -84,7 +84,7 @@ export function TopBar({
           <span className="num">行情 {clock(quoteTime)}</span>
           {quoteDate && <span className="num">{quoteDate}</span>}
           <span>{busy ? "更新中" : stale ? "沿用稍早快照" : active ? `约 ${poll} 秒刷新` : "收盘快照"}</span>
-          <span>腾讯指数 · 东财外围/涨停 · 申万行业</span>
+          <span title="腾讯指数 · 东财外围/涨停 · 申万行业">腾讯 · 东财 · 申万</span>
         </div>
       </div>
     </header>

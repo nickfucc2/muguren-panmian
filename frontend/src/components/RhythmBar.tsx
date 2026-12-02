@@ -66,51 +66,35 @@ export function RhythmBar({ session }: { session: Session | null }) {
   const full = data?.full_a
   const first = data?.first_board
   const highText = first?.new_high == null ? "新高未确认" : first.new_high ? "新高" : "没新高"
+  const active = STEPS.find((step) => stepOn(step, data))
 
   return (
     <>
       <button
         type="button"
-        className="mt-1.5 grid w-full grid-cols-1 items-center gap-x-4 gap-y-1 rounded-md border border-line bg-panel px-2 py-1 text-left hover:border-gold/40 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]"
+        className="mt-1 flex w-full items-center gap-2 rounded-md border border-line bg-panel px-2 py-0.5 text-left text-[12px] hover:border-gold/40"
         onClick={() => setOpen(true)}
         aria-label="查看节奏取值说明"
       >
-        <span className="flex flex-wrap items-center gap-1">
-          <span className="mr-1 text-[12px] text-gold">节奏</span>
+        <span className="shrink-0 text-gold">节奏</span>
+        <span className="flex min-w-0 flex-wrap items-center gap-1">
           {STEPS.map((step) => {
             const on = stepOn(step, data)
             return (
               <span
                 key={step.label}
-                className={`rounded px-2 py-0.5 text-[12px] ${on ? "bg-ink text-paper" : "bg-panel-2/50 text-muted/70"}`}
+                className={`rounded px-1.5 py-0.5 ${on ? "bg-ink text-paper" : "text-muted/55"}`}
               >
                 <span className={on ? (step.march === "撤军" ? "text-down" : step.march === "进军" ? "text-up" : "text-paper") : ""}>
                   {step.label}
                 </span>
-                <span className="ml-1">{step.action}</span>
               </span>
             )
           })}
         </span>
-        <span className="grid grid-cols-1 gap-0.5 text-[12px] sm:grid-cols-2">
-          {error && !data && <span className="text-up sm:col-span-2">{error}</span>}
-          {!data && !error && <span className="text-muted sm:col-span-2">加载中</span>}
-          {full && (
-            <span>
-              <span className="text-muted">全A</span>
-              <span className={`num ml-1 ${toneClass(full.pct)}`}>{num(full.price, 2)} {pct(full.pct)}</span>
-              <span className="text-muted"> 锚{dayLabel(full.anchor_date)} {num(full.anchor_low, 2)}–{num(full.anchor_high, 2)}</span>
-            </span>
-          )}
-          {first && (
-            <span>
-              <span className="text-muted">首板</span>
-              <span className={`num ml-1 ${toneClass(first.pct)}`}>{num(first.price, 2)} {pct(first.pct)}</span>
-              <span className="text-muted"> 前高{dayLabel(first.prior_high_date)} {num(first.prior_high, 2)} {highText}</span>
-            </span>
-          )}
-          {error && data && <span className="text-up sm:col-span-2">{error}</span>}
-        </span>
+        {active && <span className="hidden truncate text-muted sm:inline">{active.action}</span>}
+        {error && !data && <span className="text-up">{error}</span>}
+        <span className="ml-auto shrink-0 text-[11px] text-muted">说明</span>
       </button>
       {open && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setOpen(false)}>
@@ -125,6 +109,24 @@ export function RhythmBar({ session }: { session: Session | null }) {
               <h2 className="text-lg">节奏怎么取值</h2>
               <button type="button" className="rounded-md border border-line px-2 py-1 text-sm" onClick={() => setOpen(false)}>关闭</button>
             </div>
+            {(full || first) && (
+              <div className="mt-3 space-y-1 rounded-md border border-line bg-panel px-3 py-2 text-[12px]">
+                {full && (
+                  <p>
+                    <span className="text-muted">全A</span>
+                    <span className={`num ml-1 ${toneClass(full.pct)}`}>{num(full.price, 2)} {pct(full.pct)}</span>
+                    <span className="text-muted"> 锚{dayLabel(full.anchor_date)} {num(full.anchor_low, 2)}–{num(full.anchor_high, 2)}</span>
+                  </p>
+                )}
+                {first && (
+                  <p>
+                    <span className="text-muted">首板</span>
+                    <span className={`num ml-1 ${toneClass(first.pct)}`}>{num(first.price, 2)} {pct(first.pct)}</span>
+                    <span className="text-muted"> 前高{dayLabel(first.prior_high_date)} {num(first.prior_high, 2)} {highText}</span>
+                  </p>
+                )}
+              </div>
+            )}
             <section className="mt-4">
               <h3 className="text-sm text-gold">883957 同花顺全A</h3>
               <p className="mt-1 text-sm leading-6 text-paper/90">最新价高于上一根日K的高点，记进军；低于低点，记撤军；落在高低之间，记震荡。前一天收盘是撤军的，第二天即使站上高点，也先记震荡。</p>

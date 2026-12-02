@@ -51,16 +51,20 @@ export function BoardTable({
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
           {drillParent && (
             <button type="button" className="rounded-md bg-ink px-2 py-1 text-paper" onClick={onBack}>
-              返回申万一级
+              返回一级
             </button>
           )}
-          <span>{stale ? "沿用稍早快照 · " : ""}{source || (kind === "concept" ? "同花顺概念" : "申万")}</span>
-          <span>
-            {drillParent
-              ? `申万二级 · ${drillParent}`
-              : kind === "concept"
-                ? "涨跌家数来自同花顺概念指数；领涨与涨停抽样只补涨幅靠前一批"
-                : "行业榜是申万2021一级，点「二级」看更细的行业"}
+          <span
+            title={
+              drillParent
+                ? `申万二级 · ${drillParent}`
+                : kind === "concept"
+                  ? "涨跌家数来自同花顺概念指数；领涨与涨停抽样只补涨幅靠前一批"
+                  : "行业榜是申万2021一级，点「二级」看更细的行业"
+            }
+          >
+            {stale ? "稍早快照 · " : ""}
+            {drillParent ? `二级 · ${drillParent}` : source || (kind === "concept" ? "同花顺概念" : "申万一级")}
           </span>
         </div>
       </header>

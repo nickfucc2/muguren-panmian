@@ -133,12 +133,19 @@ export function SidePanel({
   session,
   board,
   onOpen,
+  onTabChange,
 }: {
   session: Session | null
   board: { id: string; name: string } | null
   onOpen: (code: string, name: string) => void
+  onTabChange?: (tab: Tab) => void
 }) {
   const [tab, setTab] = useState<Tab>("涨跌停")
+
+  function pickTab(next: Tab) {
+    setTab(next)
+    onTabChange?.(next)
+  }
   const [limits, setLimits] = useState<Limits | null>(null)
   const [flow, setFlow] = useState<Flow | null>(null)
   const [lhb, setLhb] = useState<Lhb | null>(null)
@@ -309,7 +316,7 @@ export function SidePanel({
             key={item}
             type="button"
             className={`rounded px-1.5 py-0.5 text-[12px] ${tab === item ? "bg-panel-2 text-paper" : "text-muted"}`}
-            onClick={() => setTab(item)}
+            onClick={() => pickTab(item)}
           >
             {item}
           </button>

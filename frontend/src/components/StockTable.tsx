@@ -16,7 +16,7 @@ const MARKETS: { id: MarketFilter; label: string; node: string }[] = [
   { id: "bse", label: "北", node: "hs_bjs" },
 ]
 
-const COLUMNS: { key: SortKey; label: string; title?: string }[] = [
+const CORE_COLUMNS: { key: SortKey; label: string; title?: string }[] = [
   { key: "code", label: "代码" },
   { key: "name", label: "名称" },
   { key: "score", label: "适配度", title: "默认按适配度从高到低。缺数据的子项不计入。" },
@@ -24,15 +24,31 @@ const COLUMNS: { key: SortKey; label: string; title?: string }[] = [
   { key: "speed", label: "涨速", title: "交易时段按约一分钟前的快照计算。收盘后为空。" },
   { key: "turnover", label: "换手" },
   { key: "volume_ratio", label: "量比" },
+  { key: "amount", label: "成交额" },
+]
+
+const EXTRA_COLUMNS: { key: SortKey; label: string; title?: string }[] = [
   { key: "amplitude", label: "振幅" },
   { key: "float_mv", label: "流通市值" },
-  { key: "amount", label: "成交额" },
   { key: "amount_rank", label: "成交额序", title: "当前结果里按成交额的名次，不是全市场人气榜。" },
 ]
 
 function read(row: Stock, key: SortKey): number | string | null {
   if (key === "score") return row.score
   return row[key]
+}
+
+function cell(row: Stock, key: SortKey) {
+  if (key === "score") return <ScoreMark adapt={row.adapt} />
+  if (key === "pct" || key === "speed") return <span className={`num ${toneClass(row[key])}`}>{pct(row[key])}</span>
+  if (key === "turnover" || key === "amplitude") return <span className="num">{row[key] == null ? "—" : `${num(row[key])}%`}</span>
+  if (key === "volume_ratio") return <span className="num">{num(row.volume_ratio)}</span>
+  if (key === "float_mv") return <span className="num">{yi(row.float_mv)}</span>
+  if (key === "amount") return <span className="num">{amount(row.amount)}</span>
+  if (key === "amount_rank") return <span className="num">{row.amount_rank ?? "—"}</span>
+  if (key === "code") return <span className="num text-muted">{row.code}</span>
+  if (key === "name") return row.name
+  return null
 }
 
 export function StockTable({
@@ -75,8 +91,10 @@ export function StockTable({
   const [minTurn, setMinTurn] = useState("")
   const [hideSt, setHideSt] = useState(false)
   const [localMarket, setLocalMarket] = useState<MarketFilter>("all")
+  const [moreCols, setMoreCols] = useState(false)
   const [flashCode, setFlashCode] = useState<string | null>(null)
   const focusRef = useRef<HTMLTableRowElement | null>(null)
+  const columns = moreCols ? [...CORE_COLUMNS, ...EXTRA_COLUMNS] : CORE_COLUMNS
 
   const rows = useMemo(() => {
     const source = list?.items ?? []
@@ -135,6 +153,7 @@ export function StockTable({
   }
 
   const summary = list?.summary
+  const colSpan = columns.length + 3
   return (
     <section className="flex min-h-0 flex-1 flex-col rounded-md border border-line bg-panel">
       {loading && (
@@ -192,6 +211,13 @@ export function StockTable({
             <input type="checkbox" className="mr-1" checked={hideSt} onChange={(event) => setHideSt(event.target.checked)} />
             隐藏 ST
           </label>
+          <button
+            type="button"
+            className={`rounded-md px-2 py-1 ${moreCols ? "bg-panel-2 text-paper" : "text-muted"}`}
+            onClick={() => setMoreCols((value) => !value)}
+          >
+            {moreCols ? "收起列" : "更多列"}
+          </button>
           <button type="button" className="rounded-md px-2 py-1 text-gold" onClick={onExplain}>适配度说明</button>
         </div>
       </header>
@@ -202,11 +228,11 @@ export function StockTable({
         {error ? ` ${error}` : ""}
       </p>
       <div className="scroll min-h-0 flex-1 overflow-auto">
-        <table className="dense w-full min-w-[1080px] border-collapse text-left text-[12px]">
+        <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1080px]" : "min-w-[820px]"}`}>
           <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
             <tr>
               <th className="font-normal"> </th>
-              {COLUMNS.map((column) => (
+              {columns.map((column) => (
                 <th key={column.key} className="font-normal">
                   <button type="button" title={column.title} className="inline-flex items-center gap-1" onClick={() => toggle(column.key)}>
                     {column.label}
@@ -240,17 +266,9 @@ export function StockTable({
                     {stars.includes(row.code) ? "★" : "☆"}
                   </button>
                 </td>
-                <td className="num text-muted">{row.code}</td>
-                <td>{row.name}</td>
-                <td><ScoreMark adapt={row.adapt} /></td>
-                <td className={`num ${toneClass(row.pct)}`}>{pct(row.pct)}</td>
-                <td className={`num ${toneClass(row.speed)}`}>{pct(row.speed)}</td>
-                <td className="num">{row.turnover == null ? "—" : `${num(row.turnover)}%`}</td>
-                <td className="num">{num(row.volume_ratio)}</td>
-                <td className="num">{row.amplitude == null ? "—" : `${num(row.amplitude)}%`}</td>
-                <td className="num">{yi(row.float_mv)}</td>
-                <td className="num">{amount(row.amount)}</td>
-                <td className="num">{row.amount_rank ?? "—"}</td>
+                {columns.map((column) => (
+                  <td key={column.key}>{cell(row, column.key)}</td>
+                ))}
                 <td className="text-gold">{row.limit_text || "—"}</td>
                 <td className="text-muted">
                   {row.industry_name && row.industry_id && onSelectLevel3 ? (
@@ -273,7 +291,7 @@ export function StockTable({
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={14} className="px-3 py-8 text-sm text-muted">
+                <td colSpan={colSpan} className="px-3 py-8 text-sm text-muted">
                   {mode === "watch" && stars.length === 0
                     ? "还没有自选。在个股表里点星标，只保存在这台浏览器。"
                     : loading

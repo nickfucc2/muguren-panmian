@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { api } from "./api"
 import { BoardTable } from "./components/BoardTable"
-import { BreadthBar } from "./components/BreadthBar"
 import { IndexStrip } from "./components/IndexStrip"
 import { RhythmBar } from "./components/RhythmBar"
 import { SidePanel } from "./components/SidePanel"
@@ -43,7 +42,9 @@ export default function App() {
   const [errors, setErrors] = useState({ indices: "", global: "", breadth: "", boards: "", stocks: "" })
   const [stockLoading, setStockLoading] = useState(false)
   const [focusCode, setFocusCode] = useState<string | null>(null)
+  const [sideTab, setSideTab] = useState("涨跌停")
   const listKey = useRef("")
+  const hotWide = sideTab === "热榜"
   const indexEvery = session?.polls.indices
   const boardEvery = session?.polls.boards
   const stockEvery = session?.polls.stocks
@@ -410,12 +411,24 @@ export default function App() {
         }}
       />
       <main className="mx-auto max-w-[1680px] px-2 pb-4">
-        <IndexStrip items={indices?.items || []} error={errors.indices} globalItems={globals} globalError={errors.global} />
-        <BreadthBar data={breadth} error={errors.breadth} />
+        <IndexStrip
+          items={indices?.items || []}
+          error={errors.indices}
+          globalItems={globals}
+          globalError={errors.global}
+          breadth={breadth}
+          breadthError={errors.breadth}
+        />
         <RhythmBar session={session} />
-        <div className="mt-1.5 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-11.75rem)] xl:grid-cols-[minmax(440px,0.9fr)_minmax(0,1.2fr)]">
+        <div
+          className={`mt-1 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-9.75rem)] ${
+            hotWide
+              ? "xl:grid-cols-[minmax(560px,1.15fr)_minmax(0,1fr)]"
+              : "xl:grid-cols-[minmax(400px,0.82fr)_minmax(0,1.28fr)]"
+          }`}
+        >
           <div className="flex h-full min-h-0 flex-col gap-1.5">
-          <div className="flex min-h-[220px] min-w-0 flex-1 flex-col">
+          <div className={`flex min-h-[200px] min-w-0 flex-col ${hotWide ? "flex-[0.9]" : "flex-[1.35]"}`}>
           <BoardTable
             kind={kind}
             items={shownBoards}
@@ -461,11 +474,12 @@ export default function App() {
             }}
           />
           </div>
-          <div className="flex min-h-[180px] min-w-0 flex-1 flex-col">
+          <div className={`flex min-h-[160px] min-w-0 flex-col ${hotWide ? "flex-[1.25]" : "flex-[1]"}`}>
           <SidePanel
             session={session}
             board={selection ? { id: selection.id, name: selection.name } : null}
             onOpen={(code, name) => setDrawer({ code, name })}
+            onTabChange={setSideTab}
           />
           </div>
           </div>
