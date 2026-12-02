@@ -85,7 +85,7 @@ export function IndexStrip({
             </div>
           </div>
 
-          <div className="shrink-0 leading-none" aria-label="涨停炸板跌停">
+          <div className="ml-3 shrink-0 leading-none sm:ml-4" aria-label="涨停炸板跌停">
             <div className="text-[10px] text-muted">涨停/炸板/跌停/炸板率</div>
             <div className="num mt-0.5 text-[13px] font-medium">
               <span className="text-up">{limitUp == null ? "—" : num(limitUp, 0)}</span>
