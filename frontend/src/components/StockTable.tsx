@@ -59,6 +59,7 @@ export function StockTable({
   stale,
   boardName,
   stars,
+  strategyCount = 0,
   marketNode,
   onMarket,
   onMode,
@@ -78,6 +79,7 @@ export function StockTable({
   stale: boolean
   boardName: string
   stars: string[]
+  strategyCount?: number
   marketNode: string
   onMarket: (node: string) => void
   onMode: (mode: "board" | "market" | "watch" | "strategy") => void
@@ -171,7 +173,7 @@ export function StockTable({
             ["board", "板块成分"],
             ["market", "全市场"],
             ["watch", `自选 ${stars.length}`],
-            ["strategy", `策略选股${mode === "strategy" && list?.items ? ` ${list.items.length}` : ""}`],
+            ["strategy", `策略选股 ${strategyCount}`],
           ] as const).map(([id, label]) => (
             <button
               key={id}

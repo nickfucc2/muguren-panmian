@@ -47,6 +47,7 @@ export default function App() {
     selection: Selection
     level2Parent: Board | null
   } | null>(null)
+  const [strategyCount, setStrategyCount] = useState(0)
   const listKey = useRef("")
   const hotWide = sideTab === "热榜"
   const onLevel3 = Boolean(selection?.id.startsWith("sw3_"))
@@ -296,6 +297,7 @@ export default function App() {
           setStockData(res.data)
           setStale(Boolean(res.stale))
           setErrors((prev) => ({ ...prev, stocks: "" }))
+          if (mode === "strategy") setStrategyCount((res.data.items || []).length)
         }
       } catch (err) {
         if (!dead) setErrors((prev) => ({ ...prev, stocks: messageOf(err) }))
@@ -310,6 +312,31 @@ export default function App() {
       window.clearTimeout(timer)
     }
   }, [mode, boardId, marketNode, watchKey, stockEvery, phase])
+
+  // 策略选股角标：即使不在该页也刷新数量，未命中显示 0
+  useEffect(() => {
+    if (!stockEvery) return
+    let dead = false
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 2500)
+        return
+      }
+      try {
+        const res = await api<StockList>("/api/stocks?scope=strategy")
+        if (!dead) setStrategyCount((res.data.items || []).length)
+      } catch {
+        // 保留上次数量，避免接口抖动把角标清空成空白
+      }
+      if (!dead) timer = window.setTimeout(run, Math.max(stockEvery, 20) * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [stockEvery, phase])
 
   useEffect(() => {
     const text = query.trim()
@@ -548,6 +575,7 @@ export default function App() {
                 : selection?.name || visibleStocks?.name || ""
           }
           stars={stars}
+          strategyCount={strategyCount}
           marketNode={marketNode}
           onMarket={(node) => {
             setMode("market")
