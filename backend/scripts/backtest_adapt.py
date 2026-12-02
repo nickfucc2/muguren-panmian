@@ -107,6 +107,12 @@ def spearman(xs: list[float], ys: list[float]) -> float | None:
     return num / (den_x * den_y)
 
 
+def _hit_rate(rets: list[float]) -> float | None:
+    if not rets:
+        return None
+    return round(sum(1 for r in rets if r > 0) / len(rets), 4)
+
+
 def quintile_means(scores: list[float], rets: list[float]) -> list[dict]:
     paired = sorted(zip(scores, rets), key=lambda item: item[0])
     n = len(paired)
@@ -117,14 +123,53 @@ def quintile_means(scores: list[float], rets: list[float]) -> list[dict]:
         chunk = paired[lo:hi]
         if not chunk:
             continue
+        chunk_rets = [r for _, r in chunk]
         out.append(
             {
                 "quintile": q + 1,
                 "n": len(chunk),
                 "avg_score": round(sum(s for s, _ in chunk) / len(chunk), 2),
-                "avg_ret_pct": round(sum(r for _, r in chunk) / len(chunk) * 100, 4),
+                "avg_ret_pct": round(sum(chunk_rets) / len(chunk_rets) * 100, 4),
+                "up_hit_rate": _hit_rate(chunk_rets),
             }
         )
+    return out
+
+
+def threshold_stats(samples: list[dict], thresholds: list[float]) -> list[dict]:
+    """按适配度阈值统计次日上涨成功率。"""
+    out = []
+    all_rets = [row["ret_1d"] for row in samples]
+    out.append(
+        {
+            "rule": "全样本",
+            "min_score": None,
+            "n": len(all_rets),
+            "up_hit_rate": _hit_rate(all_rets),
+            "avg_ret_pct": round(sum(all_rets) / len(all_rets) * 100, 4) if all_rets else None,
+        }
+    )
+    for thr in thresholds:
+        subset = [row["ret_1d"] for row in samples if row["score"] >= thr]
+        out.append(
+            {
+                "rule": f"适配度 ≥ {thr:g}",
+                "min_score": thr,
+                "n": len(subset),
+                "up_hit_rate": _hit_rate(subset),
+                "avg_ret_pct": round(sum(subset) / len(subset) * 100, 4) if subset else None,
+            }
+        )
+    low = [row["ret_1d"] for row in samples if row["score"] < 40]
+    out.append(
+        {
+            "rule": "适配度 < 40",
+            "min_score": None,
+            "n": len(low),
+            "up_hit_rate": _hit_rate(low),
+            "avg_ret_pct": round(sum(low) / len(low) * 100, 4) if low else None,
+        }
+    )
     return out
 
 
@@ -389,6 +434,7 @@ def summarize(samples: list[dict]) -> dict:
     daily_ic_pct = []
     daily_q = []
     daily_ls = []
+    daily_hit_spread = []
 
     for date, rows in sorted(by_date.items()):
         if len(rows) < 40:
@@ -413,6 +459,8 @@ def summarize(samples: list[dict]) -> dict:
         daily_q.append(qs)
         if len(qs) == 5:
             daily_ls.append(qs[4]["avg_ret_pct"] - qs[0]["avg_ret_pct"])
+            if qs[4].get("up_hit_rate") is not None and qs[0].get("up_hit_rate") is not None:
+                daily_hit_spread.append(qs[4]["up_hit_rate"] - qs[0]["up_hit_rate"])
 
     def _mean(vals: list[float]) -> float | None:
         return round(sum(vals) / len(vals), 4) if vals else None
@@ -435,12 +483,14 @@ def summarize(samples: list[dict]) -> dict:
     if daily_q:
         for q in range(5):
             vals = [day[q]["avg_ret_pct"] for day in daily_q if len(day) > q]
+            hits = [day[q]["up_hit_rate"] for day in daily_q if len(day) > q and day[q].get("up_hit_rate") is not None]
             ns = [day[q]["n"] for day in daily_q if len(day) > q]
             bucket.append(
                 {
                     "quintile": q + 1,
                     "label": ["Q1 最低", "Q2", "Q3", "Q4", "Q5 最高"][q],
                     "avg_next_ret_pct": _mean(vals),
+                    "up_hit_rate": _mean(hits),
                     "avg_n": round(sum(ns) / len(ns), 1) if ns else None,
                 }
             )
@@ -449,6 +499,7 @@ def summarize(samples: list[dict]) -> dict:
         [r["score"] for r in samples if r["pct"] is not None],
         [r["pct"] for r in samples if r["pct"] is not None],
     )
+    success = threshold_stats(samples, thresholds=[50, 60, 70, 80])
 
     return {
         "n_samples": len(samples),
@@ -462,7 +513,9 @@ def summarize(samples: list[dict]) -> dict:
         "mean_ic_pct_baseline": _mean(daily_ic_pct),
         "icir_pct_baseline": _icir(daily_ic_pct),
         "mean_q5_minus_q1_pct": _mean(daily_ls),
+        "mean_q5_minus_q1_hit": _mean(daily_hit_spread),
         "score_corr_with_same_day_pct": round(score_corr_pct, 4) if score_corr_pct is not None else None,
+        "success_rate": success,
         "quintiles": bucket,
         "missing_in_hist": ["相对涨速", "今日连板", "板块领涨", "封单强度", "炸板次数"],
         "available_in_hist": ["相对行业", "换手率", "量比(5日均量近似)", "成交额", "振幅/ST/逆势等风险扣分"],
@@ -484,24 +537,43 @@ def render_md(meta: dict, summary: dict) -> str:
         f"- 日均 Rank IC（分数 → 次日收益）：**{summary['mean_ic']}**，ICIR **{summary['icir']}**，IC>0 占比 **{summary['ic_positive_ratio']}**",
         f"- 日均 Rank IC（分数 → 次日行业超额）：**{summary['mean_ic_excess']}**，ICIR **{summary['icir_excess']}**",
         f"- 对照：仅用当日涨跌幅预测次日收益的 Rank IC：**{summary['mean_ic_pct_baseline']}**（ICIR {summary['icir_pct_baseline']}）",
-        f"- Q5−Q1 次日收益差（百分点）：**{summary['mean_q5_minus_q1_pct']}**",
+        f"- Q5−Q1 次日收益差（百分点）：**{summary['mean_q5_minus_q1_pct']}**；上涨成功率差：**{summary.get('mean_q5_minus_q1_hit')}**",
         f"- 分数与当日涨跌幅的秩相关：**{summary['score_corr_with_same_day_pct']}**（偏高说明短线动量成分重）",
         "",
-        "## 分位桶（等权，跨日平均）",
+        "## 次日上涨成功率",
         "",
-        "| 分位 | 次日平均收益% | 日均样本数 |",
-        "| --- | ---: | ---: |",
+        "成功 = 次日收盘价 > 当日收盘价。",
+        "",
+        "| 规则 | 样本数 | 上涨成功率 | 次日平均收益% |",
+        "| --- | ---: | ---: | ---: |",
     ]
-    for row in summary.get("quintiles") or []:
+    for row in summary.get("success_rate") or []:
+        hit = row["up_hit_rate"]
+        hit_pct = f"{hit * 100:.2f}%" if hit is not None else "—"
         lines.append(
-            f"| {row['label']} | {row['avg_next_ret_pct']} | {row['avg_n']} |"
+            f"| {row['rule']} | {row['n']} | {hit_pct} | {row['avg_ret_pct']} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## 分位桶（等权，跨日平均）",
+            "",
+            "| 分位 | 上涨成功率 | 次日平均收益% | 日均样本数 |",
+            "| --- | ---: | ---: | ---: |",
+        ]
+    )
+    for row in summary.get("quintiles") or []:
+        hit = row.get("up_hit_rate")
+        hit_pct = f"{hit * 100:.2f}%" if hit is not None else "—"
+        lines.append(
+            f"| {row['label']} | {hit_pct} | {row['avg_next_ret_pct']} | {row['avg_n']} |"
         )
     lines.extend(
         [
             "",
             "## 局限",
             "",
-            "- 这是 **sy-adapt-1 的历史可重建子集**，不是完整盘中公式。",
+            "- 这是 **sy-adapt-1 的历史可重建子集**，不是完整盘中公式；也不是页面上的「回测板块」。",
             f"- 历史缺失：{', '.join(summary['missing_in_hist'])}。",
             f"- 可用字段：{', '.join(summary['available_in_hist'])}。",
             "- 申万成分按回测时点的公开目录近似，未做历史成分点位还原。",
