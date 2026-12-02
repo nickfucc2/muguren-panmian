@@ -1,0 +1,11 @@
+{
+  "name": "muguren-panmian",
+  "private": true,
+  "version": "0.1.0",
+  "description": "牧股人 · 短线盘面",
+  "scripts": {
+    "sync:edgeone": "node scripts/sync-cloud-functions.mjs",
+    "build": "node scripts/sync-cloud-functions.mjs && npm --prefix frontend run build",
+    "edgeone:deploy": "npx --yes edgeone@1.7.7 makers deploy . -n muguren-panmian --site china"
+  }
+}

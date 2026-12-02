@@ -1,0 +1,97 @@
+"""短 TTL 缓存、单飞合并、失败退避，以及可选的 stale-while-revalidate。"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Awaitable, Callable
+
+
+class UpstreamError(Exception):
+    def __init__(self, source: str, message: str):
+        super().__init__(message)
+        self.source = source
+
+
+class Store:
+    def __init__(self) -> None:
+        self._data: dict[str, tuple[object, float, float]] = {}
+        self._inflight: dict[str, asyncio.Task] = {}
+        self._fail_until: dict[str, float] = {}
+        self._fail_error: dict[str, UpstreamError] = {}
+        self._lock = asyncio.Lock()
+
+    async def fetch(
+        self,
+        key: str,
+        ttl: float,
+        factory: Callable[[], Awaitable[object]],
+        *,
+        stale: float = 600,
+        fail_cooldown: float = 8,
+        prefer_stale: bool = False,
+    ) -> tuple[object, bool]:
+        now = time.monotonic()
+        async with self._lock:
+            item = self._data.get(key)
+            if item and item[1] > now:
+                return item[0], False
+
+            if self._fail_until.get(key, 0) > now:
+                if item and item[2] > now:
+                    return item[0], True
+                err = self._fail_error.get(key) or UpstreamError("上游", "刚刚请求失败，稍后再试")
+                raise err
+
+            task = self._inflight.get(key)
+            usable_stale = item is not None and item[2] > now
+
+            # 有可展示的旧数据：立刻返回，后台刷新。
+            if prefer_stale and usable_stale:
+                if task is None:
+                    task = asyncio.create_task(self._run(key, ttl, factory, stale, fail_cooldown))
+                    self._inflight[key] = task
+                return item[0], True
+
+            if task is None:
+                task = asyncio.create_task(self._run(key, ttl, factory, stale, fail_cooldown))
+                self._inflight[key] = task
+
+        try:
+            value = await task
+        except Exception as exc:
+            async with self._lock:
+                item = self._data.get(key)
+                if item and item[2] > time.monotonic():
+                    return item[0], True
+                if isinstance(exc, UpstreamError):
+                    raise
+                raise UpstreamError("上游", "行情源暂时没有返回") from exc
+        return value, False
+
+    async def _run(
+        self,
+        key: str,
+        ttl: float,
+        factory: Callable[[], Awaitable[object]],
+        stale: float,
+        fail_cooldown: float,
+    ) -> object:
+        try:
+            value = await factory()
+        except Exception as exc:
+            async with self._lock:
+                if self._inflight.get(key) is asyncio.current_task():
+                    self._inflight.pop(key, None)
+                err = exc if isinstance(exc, UpstreamError) else UpstreamError("上游", "行情源暂时没有返回")
+                self._fail_until[key] = time.monotonic() + fail_cooldown
+                self._fail_error[key] = err
+            raise err
+        async with self._lock:
+            if self._inflight.get(key) is asyncio.current_task():
+                self._inflight.pop(key, None)
+            fresh_until = time.monotonic() + ttl
+            self._data[key] = (value, fresh_until, fresh_until + stale)
+            self._fail_until.pop(key, None)
+            self._fail_error.pop(key, None)
+        return value

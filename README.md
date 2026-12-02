@@ -36,9 +36,9 @@ npm --prefix frontend run dev
 
 ## 部署
 
-生产环境是一个进程。FastAPI 监听 `0.0.0.0:$PORT`（没设置时是 8080），继续提供全部 `/api/*`。页面是 Vite 构建出的 `frontend/dist`，挂在 `/`。不是接口、也不是静态文件的路径会返回 `index.html`，方便直接打开任意地址。不需要 API key。行情缓存在这一个进程的内存里，不要把同一个服务开成多个 worker。
+### Docker（常驻进程）
 
-在本机构建并运行：
+生产环境是一个进程。FastAPI 监听 `0.0.0.0:$PORT`（没设置时是 8080），继续提供全部 `/api/*`。页面是 Vite 构建出的 `frontend/dist`，挂在 `/`。不是接口、也不是静态文件的路径会返回 `index.html`，方便直接打开任意地址。不需要 API key。行情缓存在这一个进程的内存里，不要把同一个服务开成多个 worker。
 
 ```bash
 docker build -t muguren-panmian .
@@ -48,16 +48,24 @@ docker run --rm -p 8080:8080 -e PORT=8080 muguren-panmian
 - 页面：http://127.0.0.1:8080
 - 健康检查：http://127.0.0.1:8080/api/health
 
-放到 Render、Railway、Fly 这类平台时，按一个 Docker Web 服务来配：
+Render / Railway / Fly：仓库根目录 `Dockerfile`，健康检查 `/api/health`，`render.yaml` 默认 Free。Render 需要国际卡，国内访问可能不稳。
 
-- 源码需要在 **GitHub / GitLab / Bitbucket**（Render 不能直接拉 Cursor Origin 私有仓）
-- 用仓库根目录的 `Dockerfile`，构建上下文也是仓库根目录
-- 平台会注入 `$PORT`，容器监听这个端口
-- 健康检查路径填 `/api/health`
-- 仓库里的 `render.yaml` 是 Render Blueprint：默认 **Free**（闲置约 15 分钟会休眠）；要常开可改成 `starter`（约 $7/月）
-- 第一次在 Render 连上该仓库的 `main` 并部署后，之后只要 `git push` 到同一分支就会自动发版；任意有推送权限的人或 agent 都能更新网页
+### EdgeOne Pages / Makers（国内试用）
 
-不要在这里填写第三方主机的账号。镜像本身不依赖密钥。
+前端静态托管 + `cloud-functions` 里的 FastAPI（路径仍是 `/api/*`）。`edgeone.json` 已配好构建命令和广州函数地域。改后端后先跑：
+
+```bash
+npm run sync:edgeone
+```
+
+再提交。控制台：打开 [EdgeOne Makers](https://edgeone.ai/pages) → 导入 GitHub 仓库 `nickfucc2/muguren-panmian` → 分支 `main` → 部署。也可用：
+
+```bash
+npx edgeone login
+npx edgeone makers deploy . -n muguren-panmian --site china
+```
+
+注意：函数是按请求起来的，没有常驻预热；冷启动时首次拉行情可能偏慢，偶发超时。适合先试国内访问，正式长期仍建议轻量云 Docker。
 
 ## 页面上有什么
 

@@ -5,4 +5,6 @@ backend/backtests/cache/
 *.pyc
 frontend/node_modules/
 frontend/dist/
+.edgeone/
+*.zip
 .DS_Store

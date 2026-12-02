@@ -1,0 +1,12 @@
+node_modules
+frontend/node_modules
+backend/.venv
+.git
+.venv
+__pycache__
+frontend/dist
+backend/backtests
+backend/scripts
+backend/tests
+*.zip
+.pytest_cache
