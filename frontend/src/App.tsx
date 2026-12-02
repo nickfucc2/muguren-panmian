@@ -48,6 +48,8 @@ export default function App() {
     level2Parent: Board | null
   } | null>(null)
   const [strategyCount, setStrategyCount] = useState(0)
+  const globalsRef = useRef<GlobalQuote[]>([])
+  globalsRef.current = globals
   const listKey = useRef("")
   const hotWide = sideTab === "热榜"
   const onLevel3 = Boolean(selection?.id.startsWith("sw3_"))
@@ -136,11 +138,15 @@ export default function App() {
       try {
         const res = await api<{ items: GlobalQuote[] }>("/api/global")
         if (!dead) {
-          setGlobals(res.data.items)
+          if (res.data.items?.length) setGlobals(res.data.items)
           setErrors((prev) => ({ ...prev, global: "" }))
+          if (res.stale) setStale(true)
         }
       } catch (err) {
-        if (!dead) setErrors((prev) => ({ ...prev, global: `外围指数暂不可用：${messageOf(err)}` }))
+        // 外围多为旧数：已有旧照就继续展示，不刷红字 502。
+        if (!dead && !globalsRef.current.length) {
+          setErrors((prev) => ({ ...prev, global: `外围指数暂不可用：${messageOf(err)}` }))
+        }
       }
       if (!dead) timer = window.setTimeout(run, heavyEvery * 1000)
     }

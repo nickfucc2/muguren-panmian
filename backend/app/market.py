@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 import shutil
 import time
@@ -82,6 +83,28 @@ USER_AGENT = (
 THS_HEXIN_JS = Path(__file__).resolve().parent / "ths_hexin_v.js"
 THS_CONCEPT_SOURCE = "同花顺概念"
 THS_CONCEPT_NOTE = "同花顺概念指数涨幅"
+CACHE_DIR = Path(os.environ.get("MUGUREN_CACHE_DIR", "/tmp/muguren-cache"))
+GLOBAL_SNAP_PATH = CACHE_DIR / "global.json"
+
+
+def _read_global_snap() -> dict | None:
+    try:
+        payload = json.loads(GLOBAL_SNAP_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if isinstance(payload, dict) and payload.get("items"):
+        return payload
+    return None
+
+
+def _write_global_snap(payload: dict) -> None:
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = GLOBAL_SNAP_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(GLOBAL_SNAP_PATH)
+    except OSError:
+        return
 
 
 class Hub:
@@ -318,39 +341,56 @@ async def get_global(hub: Hub) -> tuple[dict, bool]:
     info = session_info()
 
     async def factory():
-        payload = await _em_json(
-            hub,
-            "/api/qt/ulist.np/get",
-            {
-                "fltt": 2,
-                "fields": "f2,f3,f4,f12,f14",
-                "secids": ",".join(item[0] for item in GLOBAL_SECIDS),
-            },
-            "东方财富外围指数",
-            6,
-        )
-        diff = ((payload.get("data") or {}).get("diff")) or []
-        by_code = {item.get("f12"): item for item in diff if isinstance(item, dict)}
-        items = []
-        for _secid, code, label in GLOBAL_SECIDS:
-            item = by_code.get(code)
-            price = fnum(item.get("f2")) if item else None
-            if price is None:
-                continue
-            items.append({
-                "symbol": code,
-                "name": label,
-                "price": price,
-                "pct": fnum(item.get("f3")),
-                "change": fnum(item.get("f4")),
-                "quote_time": None,
-                "quote_date": None,
-            })
-        if not items:
-            raise UpstreamError("东方财富外围指数", "外围指数是空的")
-        return {"items": items, "source": "东方财富"}
+        try:
+            payload = await _em_json(
+                hub,
+                "/api/qt/ulist.np/get",
+                {
+                    "fltt": 2,
+                    "fields": "f2,f3,f4,f12,f14",
+                    "secids": ",".join(item[0] for item in GLOBAL_SECIDS),
+                },
+                "东方财富外围指数",
+                6,
+            )
+            diff = ((payload.get("data") or {}).get("diff")) or []
+            by_code = {item.get("f12"): item for item in diff if isinstance(item, dict)}
+            items = []
+            for _secid, code, label in GLOBAL_SECIDS:
+                item = by_code.get(code)
+                price = fnum(item.get("f2")) if item else None
+                if price is None:
+                    continue
+                items.append({
+                    "symbol": code,
+                    "name": label,
+                    "price": price,
+                    "pct": fnum(item.get("f3")),
+                    "change": fnum(item.get("f4")),
+                    "quote_time": None,
+                    "quote_date": None,
+                })
+            if not items:
+                raise UpstreamError("东方财富外围指数", "外围指数是空的")
+            data = {"items": items, "source": "东方财富"}
+            _write_global_snap(data)
+            return data
+        except UpstreamError:
+            snap = _read_global_snap()
+            if snap and snap.get("items"):
+                source = str(snap.get("source") or "东方财富").replace(" · 旧照", "")
+                return {**snap, "source": f"{source} · 旧照"}
+            raise
 
-    return await hub.store.fetch("global", ttl_for("heavy", info), factory, stale=1800)
+    # 外围多为隔夜价，失败时优先吐旧照，避免顶栏反复 502。
+    return await hub.store.fetch(
+        "global",
+        ttl_for("heavy", info),
+        factory,
+        stale=172800,
+        prefer_stale=True,
+        fail_cooldown=30,
+    )
 
 
 async def _pool_date(hub: Hub) -> str:
