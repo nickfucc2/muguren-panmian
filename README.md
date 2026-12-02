@@ -92,6 +92,14 @@ backend/.venv/bin/python backend/scripts/backtest_adapt.py --days 80 --per-board
 
 最近一次结果写在 `backend/backtests/sy-adapt-1-hist.md`。抽样约 250 股、近 80 个交易日：全样本次日上涨成功率约 45%；适配度 ≥80 约 53%，平均收益更高，但分位排序并不单调，Rank IC 仍接近 0。这是离线验证，不是页面上的回测板块。
 
+策略池「进军 + 板块涨停多/有梯队 + 适配度≥80 + 涨幅 5%~7%」的回测见：
+
+```bash
+backend/.venv/bin/python backend/scripts/backtest_strategy_watch.py --days 120 --per-board 40
+```
+
+报告：`backend/backtests/strategy-watch-hist.md`。完整交集样本极少（高分股在强势板块里中位涨幅已接近涨停，很少落在 5%~7%）。
+
 ## 行情从哪来，多久刷新
 
 浏览器只请求本机接口。接口再去拉公开行情，并做短缓存、失败退避、单飞合并，以及过期后先回旧数据再后台刷新。申万成分分页和腾讯补量会并行请求；进程启动后后台预热指数、涨跌分布、申万榜、涨停池、当前成分和热榜。
