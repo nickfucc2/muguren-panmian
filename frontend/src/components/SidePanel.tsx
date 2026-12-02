@@ -582,7 +582,7 @@ export function SidePanel({
                 </button>
               ))}
             </div>
-            <p className="px-3 text-[11px] leading-5 text-muted">{hot?.note || "加载三家公开热榜…"}</p>
+            {hot?.note ? <p className="px-3 text-[11px] leading-5 text-muted">{hot.note}</p> : null}
             {hotError && <p className="px-3 text-[12px] text-up">{hotError}</p>}
             {(hot?.errors || []).map((err) => (
               <p key={err} className="px-3 text-[11px] text-muted">{err}</p>

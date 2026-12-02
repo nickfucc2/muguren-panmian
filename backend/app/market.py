@@ -2560,7 +2560,7 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
             "columns": columns,
             "merged": merged,
             "errors": errors,
-            "note": "三列分别是东财人气榜、股吧热股（飙升）、同花顺热榜；右侧适配度是牧股人算法，按当前板块或申万一级对齐。不是荐股。",
+            "note": "",
             "node": preferred or None,
         }
 
