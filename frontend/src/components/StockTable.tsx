@@ -47,7 +47,17 @@ function cell(row: Stock, key: SortKey) {
   if (key === "amount") return <span className="num">{amount(row.amount)}</span>
   if (key === "amount_rank") return <span className="num">{row.amount_rank ?? "—"}</span>
   if (key === "code") return <span className="num text-muted">{row.code}</span>
-  if (key === "name") return row.name
+  if (key === "name") {
+    const tag = row.limit_tag
+    const tagClass =
+      tag === "涨停" ? "text-up" : tag === "炸板" ? "text-[#6ec9d8]" : tag === "回封" ? "text-gold" : ""
+    return (
+      <span className="inline-flex max-w-[11rem] items-baseline gap-1">
+        <span className="truncate">{row.name}</span>
+        {tag ? <span className={`shrink-0 text-[10px] leading-none ${tagClass}`}>{tag}</span> : null}
+      </span>
+    )
+  }
   return null
 }
 

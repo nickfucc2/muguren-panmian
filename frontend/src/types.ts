@@ -110,6 +110,7 @@ export interface Stock {
   amount: number | null
   amount_rank: number | null
   limit_text: string | null
+  limit_tag?: "涨停" | "炸板" | "回封" | null
   industry_name: string
   industry_id?: string
   market: string

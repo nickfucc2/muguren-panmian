@@ -1131,6 +1131,17 @@ def _score_rows(
             row["limit_text"] = board_text(zt_row)
         else:
             row["limit_text"] = None
+        if pools_ok:
+            if zt_row is not None and (zt_row.get("broken") or 0) > 0:
+                row["limit_tag"] = "回封"
+            elif zt_row is not None:
+                row["limit_tag"] = "涨停"
+            elif zb_row is not None:
+                row["limit_tag"] = "炸板"
+            else:
+                row["limit_tag"] = None
+        else:
+            row["limit_tag"] = None
         is_leader = (row["code"] == row_leader) if row_leader else None
         row["adapt"] = compute_adapt(AdaptInput(
             name=row.get("name"),
@@ -2807,6 +2818,7 @@ def stock_public(row: dict) -> dict:
         "amount": row.get("amount"),
         "amount_rank": row.get("amount_rank"),
         "limit_text": row.get("limit_text"),
+        "limit_tag": row.get("limit_tag"),
         "industry_name": row.get("industry_name") or "",
         "industry_id": row.get("industry_id") or "",
         "market": row.get("market"),
