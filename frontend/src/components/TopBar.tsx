@@ -11,6 +11,21 @@ function hitLabel(hit: SearchHit): string {
   return "概念"
 }
 
+function SearchIcon({ className }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 20 20"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <circle cx="8.5" cy="8.5" r="5.25" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M12.4 12.4 16.2 16.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 export function TopBar({
   session,
   quoteTime,
@@ -36,26 +51,29 @@ export function TopBar({
   const poll = session?.polls.indices
   return (
     <header className="sticky top-0 z-30 border-b border-line/80 bg-ink/90 backdrop-blur">
-      <div className="mx-auto flex max-w-[1680px] flex-wrap items-center gap-2 px-3 py-1">
-        <div className="flex items-center gap-2">
-          <span className="grid h-7 w-7 place-items-center rounded border border-seal text-sm text-paper" aria-hidden="true">
+      <div className="relative mx-auto flex max-w-[1680px] flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded border border-seal text-sm text-paper" aria-hidden="true">
             牧
           </span>
-          <div className="leading-none">
-            <div className="text-sm font-medium">牧股人</div>
-            <div className="mt-0.5 text-[11px] text-muted">短线盘面</div>
+          <div className="min-w-0 leading-none">
+            <div className="truncate text-sm font-medium">牧股人</div>
+            <div className="mt-0.5 truncate text-[11px] text-muted">短线盘面</div>
           </div>
         </div>
-        <div className="relative w-[168px] shrink-0 sm:w-[200px] md:w-[220px]">
+
+        {/* 桌面：绝对居中；窄屏：跟在品牌后，不再贴死左边 */}
+        <div className="relative mx-auto w-[168px] shrink-0 sm:w-[200px] md:absolute md:left-1/2 md:mx-0 md:w-[220px] md:-translate-x-1/2">
+          <SearchIcon className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted/55" />
           <input
             value={query}
             onChange={(event) => onQuery(event.target.value)}
             placeholder="个股 / 概念 / 板块"
             aria-label="搜索个股、概念或申万板块"
-            className="w-full rounded-md border border-line bg-panel px-2 py-1 text-[13px] outline-none placeholder:text-muted"
+            className="w-full rounded-md border border-line bg-panel py-1 pl-7 pr-2 text-[13px] outline-none placeholder:text-muted/70"
           />
           {query.trim() && (
-            <ul className="absolute z-40 mt-1 max-h-80 w-[min(320px,70vw)] overflow-auto rounded-lg border border-line bg-panel py-1 shadow-2xl" role="listbox">
+            <ul className="absolute left-1/2 z-40 mt-1 max-h-80 w-[min(320px,70vw)] -translate-x-1/2 overflow-auto rounded-lg border border-line bg-panel py-1 shadow-2xl" role="listbox">
               {hits.length === 0 && <li className="px-3 py-2 text-sm text-muted">没有匹配</li>}
               {hits.map((hit) => (
                 <li key={hit.type === "stock" ? hit.code : hit.id}>
@@ -80,7 +98,8 @@ export function TopBar({
             </ul>
           )}
         </div>
-        <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-muted">
+
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-[12px] text-muted">
           <span className="inline-flex items-center gap-1.5 text-paper">
             <span className={`h-1.5 w-1.5 rounded-full ${active ? "bg-up" : "bg-muted"}`} />
             {session?.label || "读取时段"}
