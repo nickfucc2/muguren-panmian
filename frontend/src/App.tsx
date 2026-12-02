@@ -503,7 +503,7 @@ export default function App() {
           setSelection({ id: hit.id, name: hit.name, kind: hit.kind, pinned: true })
         }}
       />
-      <main className="mx-auto max-w-[1680px] px-2 pb-4">
+      <main className="mx-auto min-w-0 max-w-[1680px] px-2 pb-4">
         <IndexStrip
           items={indices?.items || []}
           error={errors.indices}
@@ -514,14 +514,13 @@ export default function App() {
         />
         <RhythmBar session={session} />
         <div
-          className={`mt-1 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-8.25rem)] ${
+          className={`mt-1 grid min-w-0 grid-cols-1 gap-1.5 xl:h-[calc(100vh-8.25rem)] ${
             hotWide
-              ? "xl:grid-cols-[minmax(560px,1.15fr)_minmax(0,1fr)]"
-              : "xl:grid-cols-[minmax(400px,0.82fr)_minmax(0,1.28fr)]"
+              ? "xl:grid-cols-[minmax(560px,1.15fr)_minmax(0,1fr)] xl:[grid-template-rows:minmax(0,0.9fr)_minmax(0,1.25fr)]"
+              : "xl:grid-cols-[minmax(400px,0.82fr)_minmax(0,1.28fr)] xl:[grid-template-rows:minmax(0,1.35fr)_minmax(0,1fr)]"
           }`}
         >
-          <div className="flex h-full min-h-0 flex-col gap-1.5">
-          <div className={`flex min-h-[200px] min-w-0 flex-col ${hotWide ? "flex-[0.9]" : "flex-[1.35]"}`}>
+          <div className="order-1 flex h-[38svh] min-h-[240px] min-w-0 flex-col xl:col-start-1 xl:row-start-1 xl:h-full xl:min-h-0">
           <BoardTable
             kind={kind}
             items={shownBoards}
@@ -570,16 +569,7 @@ export default function App() {
             }}
           />
           </div>
-          <div className={`flex min-h-[160px] min-w-0 flex-col ${hotWide ? "flex-[1.25]" : "flex-[1]"}`}>
-          <SidePanel
-            session={session}
-            board={selection ? { id: selection.id, name: selection.name } : null}
-            onOpen={(code, name) => setDrawer({ code, name })}
-            onTabChange={setSideTab}
-          />
-          </div>
-          </div>
-          <div className="flex h-full min-h-[420px] min-w-0 flex-col">
+          <div className="order-2 flex h-[64svh] min-h-[420px] min-w-0 flex-col xl:col-start-2 xl:row-span-2 xl:row-start-1 xl:h-full xl:min-h-0">
         {selection?.pinned && mode === "board" && !boards.some((board) => board.id === selection.id) && !level2Boards.some((board) => board.id === selection.id) && (
           <div className="mb-1 flex flex-wrap items-center gap-2 text-[12px] text-muted">
             <span>
@@ -642,6 +632,14 @@ export default function App() {
           onFocused={(code) => setFocusCode((current) => (current === code ? null : current))}
         />
         </div>
+          </div>
+          <div className="order-3 flex h-[42svh] min-h-[240px] min-w-0 flex-col xl:col-start-1 xl:row-start-2 xl:h-full xl:min-h-0">
+          <SidePanel
+            session={session}
+            board={selection ? { id: selection.id, name: selection.name } : null}
+            onOpen={(code, name) => setDrawer({ code, name })}
+            onTabChange={setSideTab}
+          />
           </div>
         </div>
         <p className="mt-1.5 text-center text-[11px] text-muted">红涨绿跌。行情仅供复盘，不构成投资建议。</p>

@@ -309,20 +309,20 @@ export function SidePanel({
   }, [pool])
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col rounded-md border border-line bg-panel">
-      <div className="flex flex-wrap gap-1 border-b border-line px-1.5 py-1">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
+      <div className="flex shrink-0 flex-wrap gap-1 border-b border-line px-1.5 py-1">
         {TABS.map((item) => (
           <button
             key={item}
             type="button"
-            className={`rounded px-1.5 py-0.5 text-[12px] ${tab === item ? "bg-panel-2 text-paper" : "text-muted"}`}
+            className={`rounded px-2 py-1.5 text-[12px] sm:px-1.5 sm:py-0.5 ${tab === item ? "bg-panel-2 text-paper" : "text-muted"}`}
             onClick={() => pickTab(item)}
           >
             {item}
           </button>
         ))}
       </div>
-      <div className="scroll min-h-0 flex-1 overflow-auto">
+      <div className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
         {limitsError && (tab === "涨跌停" || tab === "梯队") && <p className="px-3 py-2 text-[12px] text-up">{limitsError}</p>}
         {tab === "涨跌停" && (
           <div>

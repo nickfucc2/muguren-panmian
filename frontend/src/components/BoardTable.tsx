@@ -32,8 +32,8 @@ export function BoardTable({
   onBack: () => void
 }) {
   return (
-    <section className="flex min-h-0 flex-1 flex-col rounded-md border border-line bg-panel">
-      <header className="flex flex-wrap items-center justify-between gap-1 border-b border-line px-2 py-1">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-line px-2 py-1">
         <div className="flex rounded-md bg-ink p-0.5 text-[13px]">
           {(["industry", "concept"] as const).map((item) => (
             <button
@@ -67,7 +67,7 @@ export function BoardTable({
       </header>
       {error && <p className="px-3 py-4 text-sm text-up">{error}</p>}
       {!error && (
-        <div className="scroll min-h-0 flex-1 overflow-auto">
+        <div className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
           <table className="dense w-full min-w-[640px] border-collapse text-left text-[12px]">
             <thead className="sticky top-0 bg-panel text-[11px] text-muted">
               <tr>

@@ -20,13 +20,29 @@ body,
   min-height: 100%;
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 body {
   margin: 0;
+  /* Top inset lives on the sticky header so the bar stays below the notch while stuck. */
+  padding:
+    0
+    env(safe-area-inset-right)
+    env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
   background:
     radial-gradient(ellipse 70% 42% at 0% -8%, rgba(199, 62, 58, 0.18), transparent 52%),
     #141814;
   color: var(--color-paper);
   font-family: var(--font-sans);
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top);
 }
 
 .num {
@@ -50,9 +66,32 @@ body {
   white-space: nowrap;
 }
 
+/* Phones: a bit more row padding so rows are tappable, still denser than a default table. */
+@media (max-width: 639px) {
+  .dense th,
+  .dense td {
+    padding: 8px 8px;
+    line-height: 1.35;
+  }
+
+  .dense th.compact-count,
+  .dense td.compact-count {
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+
+  .scroll button.w-full {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+}
+
 .scroll {
+  min-width: 0;
+  max-width: 100%;
   scrollbar-color: #3c4636 transparent;
   scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
 }
 
 button,

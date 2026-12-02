@@ -41,37 +41,35 @@ export function IndexStrip({
     <section className="mt-1">
       {error && <p className="mb-1 rounded-md border border-up/40 bg-up/10 px-2 py-1 text-[12px] text-up">{error}</p>}
       <div
-        className="flex flex-col gap-1 rounded-md border border-line bg-panel px-2 py-1 xl:flex-row xl:items-center xl:gap-3"
+        className="flex w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border border-line bg-panel px-2 py-1"
         title={breadth?.note || ""}
       >
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-          {cards.map((item, index) => {
-            const up = (item.pct ?? 0) >= 0
-            return (
-              <div key={item.symbol} className="flex min-w-0 items-center gap-1">
-                {index > 0 && <span className="mr-1.5 hidden h-3.5 w-px shrink-0 bg-line/80 sm:block" aria-hidden="true" />}
-                <div className="min-w-0 leading-none">
-                  <div className="truncate text-[10px] text-muted">{item.name}</div>
-                  <div className="mt-0.5 flex items-baseline gap-1">
-                    <span className={`num text-[13px] font-medium ${toneClass(item.pct)}`}>
-                      {item.price == null ? "—" : item.price.toFixed(2)}
-                    </span>
-                    <span className={`num text-[11px] ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
-                  </div>
-                </div>
-                <div className="hidden w-10 shrink-0 lg:block">
-                  <Sparkline
-                    points={item.spark || []}
-                    up={up && (item.pct ?? 0) !== 0 ? (item.pct ?? 0) > 0 : up}
-                    className="h-3.5 w-full"
-                  />
+        {cards.map((item, index) => {
+          const up = (item.pct ?? 0) >= 0
+          return (
+            <div key={item.symbol} className="flex min-w-0 items-center gap-1">
+              {index > 0 && <span className="mr-1.5 hidden h-3.5 w-px shrink-0 bg-line/80 sm:block" aria-hidden="true" />}
+              <div className="min-w-0 leading-none">
+                <div className="truncate text-[10px] text-muted">{item.name}</div>
+                <div className="mt-0.5 flex items-baseline gap-1">
+                  <span className={`num text-[13px] font-medium ${toneClass(item.pct)}`}>
+                    {item.price == null ? "—" : item.price.toFixed(2)}
+                  </span>
+                  <span className={`num text-[11px] ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
                 </div>
               </div>
-            )
-          })}
-        </div>
+              <div className="hidden w-10 shrink-0 lg:block">
+                <Sparkline
+                  points={item.spark || []}
+                  up={up && (item.pct ?? 0) !== 0 ? (item.pct ?? 0) > 0 : up}
+                  className="h-3.5 w-full"
+                />
+              </div>
+            </div>
+          )
+        })}
 
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 xl:justify-end">
+        <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 xl:ml-auto">
           <div className="shrink-0 leading-none" aria-label="涨跌平与上涨比例">
             <div className="text-[10px] text-muted">涨/跌/平/上涨比例</div>
             <div className="num mt-0.5 text-[13px] font-medium">
@@ -85,7 +83,7 @@ export function IndexStrip({
             </div>
           </div>
 
-          <div className="ml-3 shrink-0 leading-none sm:ml-4" aria-label="涨停炸板跌停">
+          <div className="shrink-0 leading-none" aria-label="涨停炸板跌停">
             <div className="text-[10px] text-muted">涨停/炸板/跌停/炸板率</div>
             <div className="num mt-0.5 text-[13px] font-medium">
               <span className="text-up">{limitUp == null ? "—" : num(limitUp, 0)}</span>
@@ -98,9 +96,10 @@ export function IndexStrip({
             </div>
           </div>
           {breadthError && <span className="text-[11px] text-up">{breadthError}</span>}
+        </div>
 
-          <span className="hidden h-3.5 w-px shrink-0 bg-line lg:block" aria-hidden="true" />
-
+        <div className="hidden min-w-0 items-center gap-x-2.5 lg:flex">
+          <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
           {globalError && <span className="text-[11px] text-muted">{globalError}</span>}
           {!globalError && globalItems.length === 0 && <span className="text-[11px] text-muted">外围加载中</span>}
           {globalItems.map((item) => (

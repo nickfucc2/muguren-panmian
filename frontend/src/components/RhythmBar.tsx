@@ -71,11 +71,11 @@ export function RhythmBar({ session }: { session: Session | null }) {
     <>
       <button
         type="button"
-        className="mt-1.5 grid w-full grid-cols-1 items-center gap-x-4 gap-y-1 rounded-md border border-line bg-panel px-2 py-1 text-left hover:border-gold/40 lg:grid-cols-[minmax(0,1.15fr)_minmax(320px,0.85fr)]"
+        className="scroll mt-1.5 flex w-full min-w-0 max-w-full items-center gap-x-3 overflow-x-auto rounded-md border border-line bg-panel px-2 py-1 text-left hover:border-gold/40"
         onClick={() => setOpen(true)}
         aria-label="查看节奏取值说明"
       >
-        <span className="flex flex-wrap items-center gap-1">
+        <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
           <span className="mr-1 text-[12px] text-gold">节奏</span>
           {STEPS.map((step) => {
             const on = stepOn(step, data)
@@ -92,9 +92,9 @@ export function RhythmBar({ session }: { session: Session | null }) {
             )
           })}
         </span>
-        <span className="grid grid-cols-1 gap-0.5 text-[12px] sm:grid-cols-2">
-          {error && !data && <span className="text-up sm:col-span-2">{error}</span>}
-          {!data && !error && <span className="text-muted sm:col-span-2">加载中</span>}
+        <span className="flex shrink-0 items-center gap-x-3 whitespace-nowrap text-[12px]">
+          {error && !data && <span className="text-up">{error}</span>}
+          {!data && !error && <span className="text-muted">加载中</span>}
           {full && (
             <span>
               <span className="text-muted">全A</span>
@@ -109,7 +109,7 @@ export function RhythmBar({ session }: { session: Session | null }) {
               <span className="text-muted"> 前高{dayLabel(first.prior_high_date)} {num(first.prior_high, 2)} {highText}</span>
             </span>
           )}
-          {error && data && <span className="text-up sm:col-span-2">{error}</span>}
+          {error && data && <span className="text-up">{error}</span>}
         </span>
       </button>
       {open && (

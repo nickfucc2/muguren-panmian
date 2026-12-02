@@ -169,13 +169,13 @@ export function StockTable({
   const summary = list?.summary
   const colSpan = columns.length + 3
   return (
-    <section className="flex min-h-0 flex-1 flex-col rounded-md border border-line bg-panel">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
       {loading && (
-        <div className="border-b border-line bg-ink/40 px-2 py-1 text-[11px] text-muted">
+        <div className="shrink-0 border-b border-line bg-ink/40 px-2 py-1 text-[11px] text-muted">
           {list ? "正在刷新成分…" : "个股加载中…"}
         </div>
       )}
-      <header className="flex flex-wrap items-center gap-1.5 border-b border-line px-2 py-1">
+      <header className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-2 py-1">
         <div className="flex rounded-md bg-ink p-0.5 text-[12px]">
           {([
             ["board", "板块成分"],
@@ -186,7 +186,7 @@ export function StockTable({
             <button
               key={id}
               type="button"
-              className={`rounded px-2 py-0.5 ${mode === id ? "bg-panel-2 text-paper" : "text-muted"}`}
+              className={`rounded px-2 py-1.5 sm:py-0.5 ${mode === id ? "bg-panel-2 text-paper" : "text-muted"}`}
               onClick={() => onMode(id)}
             >
               {label}
@@ -243,12 +243,12 @@ export function StockTable({
           <button type="button" className="rounded-md px-2 py-1 text-gold" onClick={onExplain}>适配度说明</button>
         </div>
       </header>
-      <p className="px-2 py-0.5 text-[11px] leading-4 text-muted">
+      <p className="shrink-0 px-2 py-0.5 text-[11px] leading-4 text-muted">
         {list?.slice_note || (loading ? "个股加载中" : "")}
         {list?.industry_note ? ` 板块比较：${list.industry_note}。` : ""}
         {error ? ` ${error}` : ""}
       </p>
-      <div className="scroll min-h-0 flex-1 overflow-auto">
+      <div className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
         <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1080px]" : "min-w-[820px]"}`}>
           <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
             <tr>
@@ -283,7 +283,7 @@ export function StockTable({
                     type="button"
                     aria-pressed={stars.includes(row.code)}
                     aria-label={stars.includes(row.code) ? "移出自选" : "加入自选"}
-                    className={`text-sm leading-none ${stars.includes(row.code) ? "text-gold" : "text-muted"}`}
+                    className={`px-1 py-1 text-base leading-none sm:px-0 sm:py-0 sm:text-sm ${stars.includes(row.code) ? "text-gold" : "text-muted"}`}
                     onClick={(event) => {
                       event.stopPropagation()
                       onToggleStar(row.code)
