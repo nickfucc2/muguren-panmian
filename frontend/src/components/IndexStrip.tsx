@@ -17,17 +17,14 @@ export function IndexStrip({
   breadth: Breadth | null
   breadthError: string
 }) {
-  const limitCells = [
-    ["涨停", breadth?.limit_up, "up"],
-    ["炸板", breadth?.broken, "flat"],
-    ["跌停", breadth?.limit_down, "down"],
-    ["炸板率", breadth?.broken_rate == null ? null : `${breadth.broken_rate.toFixed(1)}%`, "flat"],
-  ] as const
-
   const upCount = breadth?.up
   const downCount = breadth?.down
   const flatCount = breadth?.flat
   const upRatio = breadth?.up_ratio == null ? null : `${Math.round(breadth.up_ratio)}%`
+  const limitUp = breadth?.limit_up
+  const broken = breadth?.broken
+  const limitDown = breadth?.limit_down
+  const brokenRate = breadth?.broken_rate == null ? null : `${breadth.broken_rate.toFixed(1)}%`
 
   const cards = items.length
     ? items
@@ -88,14 +85,18 @@ export function IndexStrip({
             </div>
           </div>
 
-          {limitCells.map(([label, value, tone]) => (
-            <span key={label} className="shrink-0 text-[11px] leading-none">
-              <span className="text-muted">{label}</span>
-              <span className={`num ml-1 ${tone === "up" ? "text-up" : tone === "down" ? "text-down" : "text-paper"}`}>
-                {value == null ? "—" : typeof value === "number" ? num(value, 0) : value}
-              </span>
-            </span>
-          ))}
+          <div className="shrink-0 leading-none" aria-label="涨停炸板跌停">
+            <div className="text-[10px] text-muted">涨停/炸板/跌停/炸板率</div>
+            <div className="num mt-0.5 text-[13px] font-medium">
+              <span className="text-up">{limitUp == null ? "—" : num(limitUp, 0)}</span>
+              <span className="text-muted">/</span>
+              <span className="text-[#6ec9d8]">{broken == null ? "—" : num(broken, 0)}</span>
+              <span className="text-muted">/</span>
+              <span className="text-down">{limitDown == null ? "—" : num(limitDown, 0)}</span>
+              <span className="text-muted">/</span>
+              <span className="text-gold">{brokenRate ?? "—"}</span>
+            </div>
+          </div>
           {breadthError && <span className="text-[11px] text-up">{breadthError}</span>}
 
           <span className="hidden h-3.5 w-px shrink-0 bg-line lg:block" aria-hidden="true" />
