@@ -75,9 +75,9 @@ export function BoardTable({
                 {["涨", "跌", "平"].map((label) => (
                   <th key={label} className="compact-count font-normal">{label}</th>
                 ))}
-                {["均涨幅", "较开盘", "涨速"].map((label) => (
-                  <th key={label} className="font-normal">{label}</th>
-                ))}
+                <th className="font-normal">均涨幅</th>
+                {kind === "industry" && <th className="font-normal">较开盘</th>}
+                {kind === "industry" && <th className="font-normal">涨速</th>}
                 {["涨停", "炸板", "跌停"].map((label) => (
                   <th key={label} className="compact-count font-normal">{label}</th>
                 ))}
@@ -113,8 +113,8 @@ export function BoardTable({
                   <td className="compact-count num text-down">{cell(item.down)}</td>
                   <td className="compact-count num text-muted">{cell(item.flat)}</td>
                   <td className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</td>
-                  <td className={`num ${toneClass(item.vs_open)}`}>{pct(item.vs_open)}</td>
-                  <td className={`num ${toneClass(item.speed)}`}>{pct(item.speed)}</td>
+                  {kind === "industry" && <td className={`num ${toneClass(item.vs_open)}`}>{pct(item.vs_open)}</td>}
+                  {kind === "industry" && <td className={`num ${toneClass(item.speed)}`}>{pct(item.speed)}</td>}
                   <td className="compact-count num">{cell(item.limit_up)}</td>
                   <td className="compact-count num">{cell(item.broken)}</td>
                   <td className="compact-count num">{cell(item.limit_down)}</td>
@@ -126,7 +126,7 @@ export function BoardTable({
               ))}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={11} className="px-3 py-6 text-muted">
+                  <td colSpan={kind === "industry" ? 11 : 9} className="px-3 py-6 text-muted">
                     {loading ? (kind === "concept" ? "概念加载中" : drillParent ? "申万二级加载中" : "申万一级加载中") : "板块列表还是空的"}
                   </td>
                 </tr>

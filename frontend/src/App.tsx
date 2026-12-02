@@ -49,6 +49,8 @@ export default function App() {
   const [strategyCount, setStrategyCount] = useState(0)
   const globalsRef = useRef<GlobalQuote[]>([])
   globalsRef.current = globals
+  const stockDataRef = useRef<StockList | null>(null)
+  stockDataRef.current = stockData
   const listKey = useRef("")
   const hotWide = sideTab === "热榜"
   const onLevel3 = Boolean(selection?.id.startsWith("sw3_"))
@@ -278,8 +280,11 @@ export default function App() {
     }
     let dead = false
     let timer = 0
-    // 切板块时保留上一份表，避免白屏；新数据到达后替换。
-    if (switched) setStockLoading(true)
+    // 切板块时进入加载态，不沿用上一板块表，避免“闪一下旧数据”。
+    if (switched) {
+      setStockLoading(true)
+      setErrors((prev) => ({ ...prev, stocks: "" }))
+    }
     const run = async () => {
       if (document.hidden) {
         timer = window.setTimeout(run, 1500)
@@ -292,7 +297,6 @@ export default function App() {
           : mode === "strategy"
             ? "/api/stocks?scope=strategy"
             : `/api/stocks?scope=board&node=${boardId}`
-      setStockLoading(true)
       try {
         const res = await api<StockList>(path)
         if (!dead) {
@@ -301,7 +305,18 @@ export default function App() {
           if (mode === "strategy") setStrategyCount((res.data.items || []).length)
         }
       } catch (err) {
-        if (!dead) setErrors((prev) => ({ ...prev, stocks: messageOf(err) }))
+        if (!dead) {
+          const current = stockDataRef.current
+          const keep =
+            current && (
+              (mode === "board" && current.scope === "board" && current.node === boardId) ||
+              (mode === "market" && current.scope === "market" && current.node === marketNode) ||
+              (mode === "watch" && current.scope === "codes") ||
+              (mode === "strategy" && current.scope === "strategy")
+            )
+          // 当前板块已有成功数据就保留；首次失败才提示错误。
+          if (!keep) setErrors((prev) => ({ ...prev, stocks: messageOf(err) }))
+        }
       } finally {
         if (!dead) setStockLoading(false)
       }
@@ -370,8 +385,9 @@ export default function App() {
       (mode === "strategy" && stockData.scope === "strategy")
     ),
   )
-  const visibleStocks = listMatches ? stockData : stockLoading && stockData ? stockData : null
-  const stocksPending = Boolean(stockLoading && stockData && !listMatches)
+  // 只展示匹配当前选择的数据，避免切概念时闪一下旧板块，再被 502 清空。
+  const visibleStocks = listMatches ? stockData : null
+  const stocksPending = Boolean(stockLoading && !listMatches)
 
   useEffect(() => {
     if (visibleStocks?.scope === "board" && visibleStocks.node && visibleStocks.summary) {

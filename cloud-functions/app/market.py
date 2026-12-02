@@ -707,6 +707,10 @@ async def _ths_hexin_v(hub: Hub) -> str:
     return token
 
 
+def _is_serverless() -> bool:
+    return shutil.which("node") is None
+
+
 async def _ths_ajax(hub: Hub, url: str, referer: str) -> str:
     token = await _ths_hexin_v(hub)
     headers = {
@@ -717,12 +721,24 @@ async def _ths_ajax(hub: Hub, url: str, referer: str) -> str:
         "Cookie": f"v={token}",
         "Accept": "text/html, */*; q=0.01",
     }
-    try:
-        response = await hub.http.get(url, headers=headers, timeout=12.0)
-        response.raise_for_status()
-    except httpx.HTTPError as exc:
-        raise UpstreamError("同花顺概念", "概念接口暂时不可用") from exc
-    return _decode(response.content, "gbk")
+    last: Exception | None = None
+    for attempt in range(2):
+        try:
+            response = await hub.http.get(url, headers=headers, timeout=12.0)
+            response.raise_for_status()
+            return _decode(response.content, "gbk")
+        except httpx.HTTPError as exc:
+            last = exc
+            # 同花顺偶发断连/限流，换一枚 hexin 再试一次。
+            hub.ths_hexin = None
+            if attempt == 0:
+                await asyncio.sleep(0.25)
+                token = await _ths_hexin_v(hub)
+                headers["hexin-v"] = token
+                headers["Cookie"] = f"v={token}"
+                continue
+            raise UpstreamError("同花顺概念", "概念接口暂时不可用") from exc
+    raise UpstreamError("同花顺概念", "概念接口暂时不可用") from last
 
 
 async def _ths_concept_page(hub: Hub, cid: str, page: int = 1) -> tuple[list[dict], int]:
@@ -734,36 +750,113 @@ async def _ths_concept_page(hub: Hub, cid: str, page: int = 1) -> tuple[list[dic
     return parse_ths_concept_stocks(html)
 
 
-async def _ths_concept_members(hub: Hub, cid: str, max_pages: int = 8) -> tuple[list[dict], bool]:
-    """同花顺概念成分。每页约 10 只，默认最多 8 页。"""
+def _concept_members_snap_path(cid: str) -> Path:
+    return CACHE_DIR / f"concept-members-{cid}.json"
+
+
+def _read_concept_members_snap(cid: str) -> tuple[list[dict], bool] | None:
+    path = _concept_members_snap_path(cid)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    rows = payload.get("rows") if isinstance(payload, dict) else None
+    if not isinstance(rows, list) or not rows:
+        return None
+    return rows, bool(payload.get("truncated"))
+
+
+def _write_concept_members_snap(cid: str, rows: list[dict], truncated: bool) -> None:
+    path = _concept_members_snap_path(cid)
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"rows": rows, "truncated": truncated}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except OSError:
+        return
+
+
+async def _ths_concept_members(hub: Hub, cid: str, max_pages: int | None = None) -> tuple[list[dict], bool]:
+    """同花顺概念成分。每页约 10 只；Serverless 默认少翻几页，避免拖垮请求。"""
+    if max_pages is None:
+        max_pages = 3 if _is_serverless() else 8
     node = f"ths_{cid}"
     cached = hub.sw_members.get(node)
     if cached and time.monotonic() - cached[0] < 150:
-        rows, truncated, fetched_pages = cached[1], cached[2], cached[3] if len(cached) > 3 else 1
+        rows, truncated = cached[1], cached[2]
+        fetched_pages = cached[3] if len(cached) > 3 else 1
         if not truncated or fetched_pages >= max_pages:
             return rows, truncated
-    page_rows, total_pages = await _ths_concept_page(hub, cid, 1)
-    rows = list(page_rows)
-    pages = min(total_pages, max_pages)
-    if pages > 1:
-        semaphore = asyncio.Semaphore(4)
+    try:
+        page_rows, total_pages = await _ths_concept_page(hub, cid, 1)
+        rows = list(page_rows)
+        pages = min(total_pages, max_pages)
+        if pages > 1:
+            semaphore = asyncio.Semaphore(2 if _is_serverless() else 3)
 
-        async def load(page: int):
-            async with semaphore:
-                more, _total = await _ths_concept_page(hub, cid, page)
-                return more
+            async def load(page: int):
+                async with semaphore:
+                    more, _total = await _ths_concept_page(hub, cid, page)
+                    return more
 
-        extras = await asyncio.gather(*(load(page) for page in range(2, pages + 1)))
-        seen = {row["code"] for row in rows}
-        for batch in extras:
-            for row in batch:
-                if row["code"] in seen:
+            extras = await asyncio.gather(*(load(page) for page in range(2, pages + 1)), return_exceptions=True)
+            seen = {row["code"] for row in rows}
+            for batch in extras:
+                if isinstance(batch, Exception):
                     continue
-                seen.add(row["code"])
-                rows.append(row)
-    truncated = total_pages > max_pages
-    hub.sw_members[node] = (time.monotonic(), rows, truncated, pages)
-    return rows, truncated
+                for row in batch:
+                    if row["code"] in seen:
+                        continue
+                    seen.add(row["code"])
+                    rows.append(row)
+        if not rows:
+            raise UpstreamError("同花顺概念", "概念成分是空的")
+        truncated = total_pages > max_pages
+        hub.sw_members[node] = (time.monotonic(), rows, truncated, pages)
+        _write_concept_members_snap(cid, rows, truncated)
+        return rows, truncated
+    except UpstreamError:
+        snap = _read_concept_members_snap(cid)
+        if snap:
+            rows, truncated = snap
+            hub.sw_members[node] = (time.monotonic(), rows, truncated, max_pages)
+            return rows, truncated
+        raise
+
+
+async def _ensure_concept_meta(hub: Hub, node: str) -> None:
+    """成分股请求只要名字/涨幅，不要为了 meta 重拉整份概念榜。"""
+    if node in hub.board_meta:
+        return
+    name = None
+    pct = None
+    leader = None
+    for row in hub.ths_concepts or []:
+        if row.get("id") == node:
+            name = row.get("name")
+            pct = row.get("pct")
+            leader = row.get("leader_code")
+            break
+    if name is None:
+        try:
+            for row in await _concept_search_index(hub):
+                if row.get("id") == node:
+                    name = row.get("name")
+                    break
+        except UpstreamError:
+            pass
+    hub.board_meta[node] = {
+        "id": node,
+        "name": name or node,
+        "kind": "concept",
+        "pct": pct,
+        "note": "同花顺概念",
+        "leader_code": leader,
+    }
 
 
 async def _ths_concept_quote(hub: Hub, platecode: str) -> dict:
@@ -826,7 +919,8 @@ async def _concept_rows(hub: Hub) -> list[dict]:
         key=lambda item: item["pct"],
         reverse=True,
     )
-    leader_sem = asyncio.Semaphore(3)
+    serverless = _is_serverless()
+    leader_sem = asyncio.Semaphore(2 if serverless else 3)
 
     async def fill_leader(row: dict):
         async with leader_sem:
@@ -856,21 +950,19 @@ async def _concept_rows(hub: Hub) -> list[dict]:
             row["_sample_codes"] = [item["code"] for item in stocks if item.get("code")]
 
     # 领涨和抽样涨停只补涨幅靠前一批；同花顺成分页容易限流，并发不宜过高。
-    # 无 Node 的 Serverless 环境再收紧一批，避免冷启动超时。
-    serverless = shutil.which("node") is None
-    leader_n = 8 if serverless else 40
+    leader_n = 20 if serverless else 40
     await asyncio.sleep(0.2)
     try:
         await asyncio.gather(*(fill_leader(row) for row in ranked[:leader_n]))
     except Exception:
         # 榜单指数已有，领涨缺失时仍返回概念表
         pass
+    # 涨停池与领涨抽样并行准备，概念榜也要能填涨停/炸板/跌停。
     pools = None
-    if not serverless:
-        try:
-            pools = await get_pools(hub)
-        except UpstreamError:
-            pools = None
+    try:
+        pools = await get_pools(hub)
+    except UpstreamError:
+        pools = None
     if pools:
         zt = {item["code"] for item in pools["zt"]["rows"]}
         zb = {item["code"] for item in pools["zb"]["rows"]}
@@ -881,6 +973,10 @@ async def _concept_rows(hub: Hub) -> list[dict]:
                 row["limit_up"] = len(codes & zt)
                 row["broken"] = len(codes & zb)
                 row["limit_down"] = len(codes & dt)
+            else:
+                row.setdefault("limit_up", None)
+                row.setdefault("broken", None)
+                row.setdefault("limit_down", None)
     else:
         for row in ranked:
             row.pop("_sample_codes", None)
@@ -1441,10 +1537,8 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                         await get_boards(hub, "industry", parent=f"sw1_{family}000")
                 elif str(node).startswith("sw"):
                     await get_boards(hub, "industry")
-                elif str(node).startswith("ths_") and node not in hub.board_meta:
-                    await get_boards(hub, "concept")
-                elif str(node).startswith(("gn_", "chgn_")) and node not in hub.board_meta:
-                    await get_boards(hub, "concept")
+                elif str(node).startswith("ths_"):
+                    await _ensure_concept_meta(hub, node)
             if scope == "market":
                 pages = 1
             elif str(node).startswith("sw3_"):
@@ -1460,7 +1554,7 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 rows, truncated = cached[1], cached[2]
             elif str(node).startswith("ths_"):
                 cid = str(node).split("_", 1)[1]
-                rows, truncated = await _ths_concept_members(hub, cid, 8)
+                rows, truncated = await _ths_concept_members(hub, cid)
             else:
                 rows, truncated = await _sina_stocks(hub, node, pages, num, sort)
                 if str(node).startswith("sw"):
@@ -1698,7 +1792,7 @@ async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:
     if node.startswith("sw"):
         members, truncated = await _sw_members(hub, node)
     elif node.startswith("ths_"):
-        members, truncated = await _ths_concept_members(hub, node.split("_", 1)[1], 8)
+        members, truncated = await _ths_concept_members(hub, node.split("_", 1)[1])
     else:
         cached = hub.sw_members.get(node)
         if cached and time.monotonic() - cached[0] < 150:
@@ -2261,7 +2355,7 @@ async def _board_member_codes(hub: Hub, node: str | None) -> set[str] | None:
     if node.startswith("sw"):
         members, _truncated = await _sw_members(hub, node)
     elif node.startswith("ths_"):
-        members, _truncated = await _ths_concept_members(hub, node.split("_", 1)[1], 8)
+        members, _truncated = await _ths_concept_members(hub, node.split("_", 1)[1])
     else:
         cached = hub.sw_members.get(node)
         if cached and time.monotonic() - cached[0] < 150:
