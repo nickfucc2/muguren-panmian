@@ -1,0 +1,115 @@
+{
+  "meta": {
+    "generated_at": "2026-12-02T02:24:04+00:00",
+    "version": "sy-adapt-1",
+    "variant": "sy-adapt-1-hist",
+    "days_requested": 80,
+    "per_board": 25,
+    "n_stocks": 230,
+    "n_boards": 10,
+    "fetch_errors": 20,
+    "elapsed_sec": 63.8,
+    "boards": [
+      [
+        "sw1_220000",
+        "基础化工"
+      ],
+      [
+        "sw1_240000",
+        "有色金属"
+      ],
+      [
+        "sw1_270000",
+        "电子"
+      ],
+      [
+        "sw1_280000",
+        "汽车"
+      ],
+      [
+        "sw1_340000",
+        "食品饮料"
+      ],
+      [
+        "sw1_370000",
+        "医药生物"
+      ],
+      [
+        "sw1_490000",
+        "非银金融"
+      ],
+      [
+        "sw1_630000",
+        "电力设备"
+      ],
+      [
+        "sw1_710000",
+        "计算机"
+      ],
+      [
+        "sw1_730000",
+        "通信"
+      ]
+    ]
+  },
+  "summary": {
+    "n_samples": 18165,
+    "n_days": 89,
+    "n_days_used": 79,
+    "mean_ic": -0.0116,
+    "icir": -0.065,
+    "ic_positive_ratio": 0.468,
+    "mean_ic_excess": -0.0029,
+    "icir_excess": -0.016,
+    "mean_ic_pct_baseline": 0.0186,
+    "icir_pct_baseline": 0.074,
+    "mean_q5_minus_q1_pct": 0.2684,
+    "score_corr_with_same_day_pct": 0.6034,
+    "quintiles": [
+      {
+        "quintile": 1,
+        "label": "Q1 最低",
+        "avg_next_ret_pct": -0.0495,
+        "avg_n": 45.6
+      },
+      {
+        "quintile": 2,
+        "label": "Q2",
+        "avg_next_ret_pct": -0.0148,
+        "avg_n": 46.0
+      },
+      {
+        "quintile": 3,
+        "label": "Q3",
+        "avg_next_ret_pct": -0.1176,
+        "avg_n": 46.0
+      },
+      {
+        "quintile": 4,
+        "label": "Q4",
+        "avg_next_ret_pct": -0.0607,
+        "avg_n": 46.0
+      },
+      {
+        "quintile": 5,
+        "label": "Q5 最高",
+        "avg_next_ret_pct": 0.2189,
+        "avg_n": 46.0
+      }
+    ],
+    "missing_in_hist": [
+      "相对涨速",
+      "今日连板",
+      "板块领涨",
+      "封单强度",
+      "炸板次数"
+    ],
+    "available_in_hist": [
+      "相对行业",
+      "换手率",
+      "量比(5日均量近似)",
+      "成交额",
+      "振幅/ST/逆势等风险扣分"
+    ]
+  }
+}

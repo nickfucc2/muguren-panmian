@@ -1,5 +1,6 @@
 backend/.venv/
 backend/.pytest_cache/
+backend/backtests/cache/
 **/__pycache__/
 *.pyc
 frontend/node_modules/
