@@ -43,8 +43,28 @@ export default function App() {
   const [stockLoading, setStockLoading] = useState(false)
   const [focusCode, setFocusCode] = useState<string | null>(null)
   const [sideTab, setSideTab] = useState("涨跌停")
+  const [returnBoard, setReturnBoard] = useState<{
+    selection: Selection
+    level2Parent: Board | null
+  } | null>(null)
   const listKey = useRef("")
   const hotWide = sideTab === "热榜"
+  const onLevel3 = Boolean(selection?.id.startsWith("sw3_"))
+  const canReturnFromLevel3 = onLevel3 && Boolean(returnBoard)
+
+  const restoreReturnBoard = () => {
+    if (!returnBoard) return
+    setFocusCode(null)
+    setMode("board")
+    setKind(returnBoard.selection.kind)
+    setSelection(returnBoard.selection)
+    setLevel2Parent(returnBoard.level2Parent)
+    if (!returnBoard.level2Parent) {
+      setLevel2Boards([])
+      setLevel2Error("")
+    }
+    setReturnBoard(null)
+  }
   const indexEvery = session?.polls.indices
   const boardEvery = session?.polls.boards
   const stockEvery = session?.polls.stocks
@@ -387,6 +407,7 @@ export default function App() {
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")
+              setReturnBoard(null)
               setSelection({
                 id: hit.board_id,
                 name: hit.board_name,
@@ -407,6 +428,7 @@ export default function App() {
           setLevel2Parent(null)
           setLevel2Boards([])
           setLevel2Error("")
+          setReturnBoard(null)
           setSelection({ id: hit.id, name: hit.name, kind: hit.kind, pinned: true })
         }}
       />
@@ -446,6 +468,7 @@ export default function App() {
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")
+              setReturnBoard(null)
               setSelection(null)
               setMode("board")
               setErrors((prev) => ({ ...prev, boards: "" }))
@@ -456,6 +479,7 @@ export default function App() {
               setLevel2Parent(board)
               setLevel2Boards([])
               setLevel2Error("")
+              setReturnBoard(null)
               setSelection({ id: board.id, name: board.name, kind: "industry" })
             }}
             onBack={() => {
@@ -465,11 +489,13 @@ export default function App() {
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")
+              setReturnBoard(null)
             }}
             onSelect={(board) => {
               setFocusCode(null)
               setMode("board")
               setKind(board.kind)
+              setReturnBoard(null)
               setSelection({ id: board.id, name: board.name, kind: board.kind })
             }}
           />
@@ -485,11 +511,18 @@ export default function App() {
           </div>
           <div className="flex h-full min-h-[420px] min-w-0 flex-col">
         {selection?.pinned && mode === "board" && !boards.some((board) => board.id === selection.id) && !level2Boards.some((board) => board.id === selection.id) && (
-          <p className="mb-1 text-[12px] text-muted">
-            {selection.id.startsWith("sw3_")
-              ? `当前是申万三级「${selection.name}」，不在左侧一级/二级榜里。`
-              : `当前是搜索到的板块「${selection.name}」，不在左侧榜单里。`}
-          </p>
+          <div className="mb-1 flex flex-wrap items-center gap-2 text-[12px] text-muted">
+            <span>
+              {selection.id.startsWith("sw3_")
+                ? `当前是申万三级「${selection.name}」，不在左侧一级/二级榜里。`
+                : `当前是搜索到的板块「${selection.name}」，不在左侧榜单里。`}
+            </span>
+            {canReturnFromLevel3 && returnBoard && (
+              <button type="button" className="rounded-md bg-ink px-2 py-0.5 text-paper" onClick={restoreReturnBoard}>
+                返回 {returnBoard.selection.name}
+              </button>
+            )}
+          </div>
         )}
         <div className="flex min-h-0 flex-1 flex-col">
         <StockTable
@@ -516,10 +549,16 @@ export default function App() {
           onOpen={(code, name) => setDrawer({ code, name })}
           onToggleStar={toggleStar}
           onExplain={() => setShowSpec(true)}
+          backLabel={canReturnFromLevel3 && returnBoard ? `返回 ${returnBoard.selection.name}` : null}
+          onBackBoard={canReturnFromLevel3 ? restoreReturnBoard : undefined}
           onSelectLevel3={(id, name) => {
             setFocusCode(null)
             setMode("board")
             setKind("industry")
+            // 从一级/二级点进三级时记住来源；三级之间互点不覆盖返回目标
+            if (selection && !selection.id.startsWith("sw3_")) {
+              setReturnBoard({ selection, level2Parent })
+            }
             setLevel2Parent(null)
             setLevel2Boards([])
             setLevel2Error("")

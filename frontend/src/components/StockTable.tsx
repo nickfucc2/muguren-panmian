@@ -66,6 +66,8 @@ export function StockTable({
   onToggleStar,
   onExplain,
   onSelectLevel3,
+  backLabel,
+  onBackBoard,
   focusCode,
   onFocused,
 }: {
@@ -83,6 +85,8 @@ export function StockTable({
   onToggleStar: (code: string) => void
   onExplain: () => void
   onSelectLevel3?: (id: string, name: string) => void
+  backLabel?: string | null
+  onBackBoard?: () => void
   focusCode?: string | null
   onFocused?: (code: string) => void
 }) {
@@ -178,9 +182,16 @@ export function StockTable({
             </button>
           ))}
         </div>
-        <div className="text-[13px]">
-          {mode === "watch" ? "自选" : boardName || "个股"}
-          {summary && <span className="ml-2 text-[12px] text-muted">涨 {summary.up} / 跌 {summary.down} / 平 {summary.flat}</span>}
+        <div className="flex flex-wrap items-center gap-2 text-[13px]">
+          {mode === "board" && backLabel && onBackBoard && (
+            <button type="button" className="rounded-md bg-ink px-2 py-0.5 text-[12px] text-paper" onClick={onBackBoard}>
+              {backLabel}
+            </button>
+          )}
+          <span>
+            {mode === "watch" ? "自选" : boardName || "个股"}
+            {summary && <span className="ml-2 text-[12px] text-muted">涨 {summary.up} / 跌 {summary.down} / 平 {summary.flat}</span>}
+          </span>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-1.5 text-[12px]">
           {MARKETS.map((item) => {
