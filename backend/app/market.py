@@ -1600,6 +1600,210 @@ async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:
     }, stale
 
 
+STRATEGY_MIN_BOARD_ZT = 3
+STRATEGY_SCORE_MIN = 80.0
+STRATEGY_PCT_LO = 3.0
+STRATEGY_PCT_HI = 8.0
+
+
+def _board_strategy_ok(zt_rows: list[dict]) -> tuple[bool, int, list[str]]:
+    """板块涨停数够、且至少两个连板高度才算有梯队。"""
+    ladder = ladder_groups(zt_rows)
+    heights = [group["label"] for group in ladder]
+    ok = len(zt_rows) >= STRATEGY_MIN_BOARD_ZT and len(ladder) >= 2
+    return ok, len(zt_rows), heights
+
+
+async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
+    """进军 + 申万一级涨停多且有梯队 + 适配度≥80 + 涨幅 3%~8%。"""
+    info = session_info()
+
+    async def factory():
+        rules = {
+            "march": "进军",
+            "min_board_zt": STRATEGY_MIN_BOARD_ZT,
+            "ladder": "板块内至少两个连板高度",
+            "score_min": STRATEGY_SCORE_MIN,
+            "pct_lo": STRATEGY_PCT_LO,
+            "pct_hi": STRATEGY_PCT_HI,
+        }
+        empty = {
+            "scope": "strategy",
+            "node": "strategy",
+            "name": "策略选股",
+            "industry_pct": None,
+            "industry_note": None,
+            "leader_code": None,
+            "truncated": False,
+            "summary": {"up": 0, "down": 0, "flat": 0, "vs_open": None, "limit_up": 0, "broken": 0, "limit_down": 0, "count": 0},
+            "items": [],
+            "source": "节奏 + 申万一级 + 涨停池 + 腾讯行情",
+            "strategy": {
+                "march": None,
+                "action": None,
+                "active": False,
+                "rules": rules,
+                "qualified_boards": [],
+                "reason": "",
+            },
+        }
+        try:
+            rhythm, _rhythm_stale = await get_rhythm(hub)
+        except UpstreamError:
+            empty["slice_note"] = (
+                "全A节奏暂时拿不到，策略选股暂停。"
+                "条件：进军 + 申万一级涨停≥3且有梯队 + 适配度≥80 + 涨幅3%~8%。"
+            )
+            empty["strategy"]["reason"] = "节奏不可用"
+            return empty
+        march = rhythm.get("march")
+        action = rhythm.get("action")
+        empty["strategy"]["march"] = march
+        empty["strategy"]["action"] = action
+        if march != "进军":
+            empty["slice_note"] = (
+                f"当前全A节奏是「{march or '未知'}」，策略只在进军时选股。"
+                "条件：进军 + 申万一级涨停≥3且有梯队 + 适配度≥80 + 涨幅3%~8%。"
+            )
+            empty["strategy"]["reason"] = "非进军"
+            return empty
+
+        try:
+            boards_payload, _boards_stale = await get_boards(hub, "industry")
+        except UpstreamError:
+            empty["slice_note"] = "申万一级暂时拿不到，策略选股暂停。"
+            empty["strategy"]["reason"] = "板块不可用"
+            empty["strategy"]["active"] = True
+            return empty
+        board_items = [row for row in (boards_payload.get("items") or []) if str(row.get("id") or "").startswith("sw1_")]
+        try:
+            limits, _limits_stale = await get_limits(hub)
+        except UpstreamError:
+            empty["slice_note"] = "涨停池暂时拿不到，策略选股暂停。"
+            empty["strategy"]["reason"] = "涨停池不可用"
+            empty["strategy"]["active"] = True
+            return empty
+        zt_rows = limits.get("zt") or []
+        zt_by_code = {row["code"]: row for row in zt_rows if row.get("code")}
+
+        sem = asyncio.Semaphore(6)
+
+        async def inspect(board: dict) -> dict | None:
+            node = board.get("id")
+            if not node:
+                return None
+            async with sem:
+                try:
+                    members, truncated = await _sw_members(hub, node)
+                except UpstreamError:
+                    return None
+            codes = {row["code"] for row in members if row.get("code")}
+            local_zt = [zt_by_code[code] for code in codes if code in zt_by_code]
+            ok, zt_n, heights = _board_strategy_ok(local_zt)
+            if not ok:
+                return None
+            return {
+                "id": node,
+                "name": board.get("name") or node,
+                "zt_n": zt_n,
+                "heights": heights,
+                "truncated": truncated,
+            }
+
+        qualified = [item for item in await asyncio.gather(*(inspect(board) for board in board_items)) if item]
+        if not qualified:
+            empty["slice_note"] = (
+                "今天是进军，但没有申万一级同时满足「涨停≥3且有梯队」。"
+                "条件：进军 + 申万一级涨停≥3且有梯队 + 适配度≥80 + 涨幅3%~8%。"
+            )
+            empty["strategy"]["reason"] = "无合格板块"
+            empty["strategy"]["active"] = True
+            return empty
+
+        async def load_board(board: dict) -> tuple[dict, dict | None]:
+            async with sem:
+                try:
+                    data, _stale = await get_stock_list(hub, node=board["id"], codes=None, scope="board")
+                    return board, data
+                except UpstreamError:
+                    return board, None
+
+        loaded = await asyncio.gather(*(load_board(board) for board in qualified))
+        picks: list[dict] = []
+        seen: set[str] = set()
+        for board, data in loaded:
+            if not data:
+                continue
+            for row in data.get("items") or []:
+                code = row.get("code")
+                if not code or code in seen:
+                    continue
+                score = row.get("score")
+                pct = row.get("pct")
+                if score is None or pct is None:
+                    continue
+                if score < STRATEGY_SCORE_MIN:
+                    continue
+                if not (STRATEGY_PCT_LO <= pct <= STRATEGY_PCT_HI):
+                    continue
+                seen.add(code)
+                item = dict(row)
+                item["compare_board"] = board["name"]
+                item["strategy_board_id"] = board["id"]
+                item["strategy_board_zt"] = board["zt_n"]
+                picks.append(item)
+
+        picks.sort(key=lambda row: (row.get("score") is not None, row.get("score") or 0), reverse=True)
+        for index, item in enumerate(
+            sorted((row for row in picks if row.get("amount") is not None), key=lambda row: row["amount"], reverse=True),
+            start=1,
+        ):
+            item["amount_rank"] = index
+
+        pools = None
+        try:
+            pools = await get_pools(hub)
+        except UpstreamError:
+            pools = None
+        summary = _summary(picks, pools)
+        summary["vs_open"] = None
+        board_names = "、".join(board["name"] for board in qualified[:6])
+        more = f" 等 {len(qualified)} 个" if len(qualified) > 6 else f"共 {len(qualified)} 个"
+        slice_note = (
+            f"进军中。合格板块：{board_names}{more}。"
+            f"筛适配度≥{STRATEGY_SCORE_MIN:g} 且涨幅 {STRATEGY_PCT_LO:g}%~{STRATEGY_PCT_HI:g}%。"
+            "条件失效会自动移出本栏，与手动自选分开。"
+        )
+        if not picks:
+            slice_note = (
+                f"进军且已有合格板块（{board_names}{more}），"
+                f"但暂无适配度≥{STRATEGY_SCORE_MIN:g} 且涨幅 {STRATEGY_PCT_LO:g}%~{STRATEGY_PCT_HI:g}% 的股票。"
+            )
+        return {
+            "scope": "strategy",
+            "node": "strategy",
+            "name": "策略选股",
+            "industry_pct": None,
+            "industry_note": "按各股所属合格申万一级比较",
+            "leader_code": None,
+            "truncated": any(board.get("truncated") for board in qualified),
+            "slice_note": slice_note,
+            "summary": summary,
+            "items": picks,
+            "source": "节奏 + 申万一级 + 涨停池 + 腾讯行情",
+            "strategy": {
+                "march": march,
+                "action": action,
+                "active": True,
+                "rules": rules,
+                "qualified_boards": qualified,
+                "reason": "" if picks else "无命中个股",
+            },
+        }
+
+    return await hub.store.fetch("strategy-picks", ttl_for("stocks", info), factory, stale=600, prefer_stale=True)
+
+
 def _ths_jsonp(text: str) -> dict:
     start = text.find("(")
     end = text.rfind(")")
@@ -2489,6 +2693,8 @@ def stock_public(row: dict) -> dict:
         "compare_pct": row.get("compare_pct"),
         "compare_board": row.get("compare_board"),
         "compare_leader": row.get("compare_leader"),
+        "strategy_board_id": row.get("strategy_board_id"),
+        "strategy_board_zt": row.get("strategy_board_zt"),
         "open": row.get("open"),
         "high": row.get("high"),
         "low": row.get("low"),

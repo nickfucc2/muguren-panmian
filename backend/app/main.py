@@ -30,6 +30,7 @@ from app.market import (
     get_rhythm,
     get_stock_detail,
     get_stock_list,
+    get_strategy_picks,
     get_unusual,
     search,
     stock_public,
@@ -143,11 +144,15 @@ async def stocks(
             if not node:
                 raise UpstreamError("参数", "还没有选择板块")
             data, stale = await get_stock_list(hub_of(request), node=node, codes=None, scope="board")
+        elif scope == "strategy":
+            data, stale = await get_strategy_picks(hub_of(request))
         else:
             raise UpstreamError("参数", "个股范围不正确")
     except UpstreamError as exc:
         return fail(exc)
     payload = {**data, "items": [stock_public(row) for row in data["items"]]}
+    if scope == "strategy" and "strategy" in data:
+        payload["strategy"] = data["strategy"]
     return ok(payload, stale, data.get("source") or "")
 
 

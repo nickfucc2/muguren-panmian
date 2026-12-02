@@ -119,6 +119,8 @@ export interface Stock {
   compare_pct?: number | null
   compare_board?: string | null
   compare_leader?: boolean | null
+  strategy_board_id?: string | null
+  strategy_board_zt?: number | null
   open: number | null
   high: number | null
   low: number | null
@@ -138,6 +140,22 @@ export interface StockSummary {
   count: number
 }
 
+export interface StrategyMeta {
+  march: string | null
+  action: string | null
+  active: boolean
+  rules: {
+    march: string
+    min_board_zt: number
+    ladder: string
+    score_min: number
+    pct_lo: number
+    pct_hi: number
+  }
+  qualified_boards: { id: string; name: string; zt_n: number; heights: string[]; truncated?: boolean }[]
+  reason: string
+}
+
 export interface StockList {
   scope: string
   node: string | null
@@ -150,6 +168,7 @@ export interface StockList {
   summary: StockSummary
   items: Stock[]
   source: string
+  strategy?: StrategyMeta
 }
 
 export interface Detail {

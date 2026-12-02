@@ -28,7 +28,7 @@ export default function App() {
   const [boardStats, setBoardStats] = useState<Record<string, StockList["summary"]>>({})
   const [kind, setKind] = useState<"industry" | "concept">("industry")
   const [selection, setSelection] = useState<Selection | null>(null)
-  const [mode, setMode] = useState<"board" | "market" | "watch">("board")
+  const [mode, setMode] = useState<"board" | "market" | "watch" | "strategy">("board")
   const [marketNode, setMarketNode] = useState("hs_a")
   const [stockData, setStockData] = useState<StockList | null>(null)
   const [stars, setStars] = useState<string[]>(() => loadWatchlist())
@@ -286,12 +286,15 @@ export default function App() {
         ? `/api/stocks?scope=codes&codes=${watchKey}${boardId ? `&node=${encodeURIComponent(boardId)}` : ""}`
         : mode === "market"
           ? `/api/stocks?scope=market&node=${marketNode}`
-          : `/api/stocks?scope=board&node=${boardId}`
+          : mode === "strategy"
+            ? "/api/stocks?scope=strategy"
+            : `/api/stocks?scope=board&node=${boardId}`
       setStockLoading(true)
       try {
         const res = await api<StockList>(path)
         if (!dead) {
           setStockData(res.data)
+          setStale(Boolean(res.stale))
           setErrors((prev) => ({ ...prev, stocks: "" }))
         }
       } catch (err) {
@@ -335,7 +338,8 @@ export default function App() {
     stockData && (
       (mode === "board" && stockData.scope === "board" && stockData.node === selection?.id) ||
       (mode === "market" && stockData.scope === "market" && stockData.node === marketNode) ||
-      (mode === "watch" && stockData.scope === "codes")
+      (mode === "watch" && stockData.scope === "codes") ||
+      (mode === "strategy" && stockData.scope === "strategy")
     ),
   )
   const visibleStocks = listMatches ? stockData : stockLoading && stockData ? stockData : null
@@ -526,7 +530,7 @@ export default function App() {
         )}
         <div className="flex min-h-0 flex-1 flex-col">
         <StockTable
-          key={`${mode}|${mode === "market" ? marketNode : selection?.id || "watch"}`}
+          key={`${mode}|${mode === "market" ? marketNode : mode === "strategy" ? "strategy" : selection?.id || "watch"}`}
           mode={mode}
           list={visibleStocks}
           error={errors.stocks}
@@ -535,6 +539,10 @@ export default function App() {
           boardName={
             mode === "market"
               ? visibleStocks?.name || "全市场"
+              : mode === "strategy"
+                ? visibleStocks?.name || "策略选股"
+              : mode === "watch"
+                ? "自选"
               : stocksPending
                 ? `${selection?.name || "板块"}（加载中）`
                 : selection?.name || visibleStocks?.name || ""

@@ -71,7 +71,7 @@ export function StockTable({
   focusCode,
   onFocused,
 }: {
-  mode: "board" | "market" | "watch"
+  mode: "board" | "market" | "watch" | "strategy"
   list: StockList | null
   error: string
   loading: boolean
@@ -80,7 +80,7 @@ export function StockTable({
   stars: string[]
   marketNode: string
   onMarket: (node: string) => void
-  onMode: (mode: "board" | "market" | "watch") => void
+  onMode: (mode: "board" | "market" | "watch" | "strategy") => void
   onOpen: (code: string, name: string) => void
   onToggleStar: (code: string) => void
   onExplain: () => void
@@ -171,6 +171,7 @@ export function StockTable({
             ["board", "板块成分"],
             ["market", "全市场"],
             ["watch", `自选 ${stars.length}`],
+            ["strategy", `策略选股${mode === "strategy" && list?.items ? ` ${list.items.length}` : ""}`],
           ] as const).map(([id, label]) => (
             <button
               key={id}
@@ -189,7 +190,7 @@ export function StockTable({
             </button>
           )}
           <span>
-            {mode === "watch" ? "自选" : boardName || "个股"}
+            {mode === "watch" ? "自选" : mode === "strategy" ? "策略选股" : boardName || "个股"}
             {summary && <span className="ml-2 text-[12px] text-muted">涨 {summary.up} / 跌 {summary.down} / 平 {summary.flat}</span>}
           </span>
         </div>
@@ -252,7 +253,12 @@ export function StockTable({
                 </th>
               ))}
               <th className="font-normal" title="只有今日涨停池提供连板和几天几板">连板</th>
-              <th className="font-normal" title="申万2021三级。对不上的留空，不用当前板块名，也不用涨停池里的二级简称">申万三级</th>
+              <th
+                className="font-normal"
+                title={mode === "strategy" ? "命中策略的申万一级来源板块" : "申万2021三级。对不上的留空，不用当前板块名，也不用涨停池里的二级简称"}
+              >
+                {mode === "strategy" ? "来源板块" : "申万三级"}
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -282,7 +288,15 @@ export function StockTable({
                 ))}
                 <td className="text-gold">{row.limit_text || "—"}</td>
                 <td className="text-muted">
-                  {row.industry_name && row.industry_id && onSelectLevel3 ? (
+                  {mode === "strategy" ? (
+                    row.compare_board ? (
+                      <span title={row.strategy_board_zt != null ? `板块涨停 ${row.strategy_board_zt}` : undefined}>
+                        {row.compare_board}
+                      </span>
+                    ) : (
+                      "—"
+                    )
+                  ) : row.industry_name && row.industry_id && onSelectLevel3 ? (
                     <button
                       type="button"
                       className="text-left text-paper underline-offset-2 hover:underline"
@@ -305,6 +319,8 @@ export function StockTable({
                 <td colSpan={colSpan} className="px-3 py-8 text-sm text-muted">
                   {mode === "watch" && stars.length === 0
                     ? "还没有自选。在个股表里点星标，只保存在这台浏览器。"
+                    : mode === "strategy" && !loading
+                      ? (list?.slice_note || "当前没有命中策略的股票")
                     : loading
                       ? "个股加载中"
                       : "当前筛选下没有股票"}
