@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import shutil
 import time
 from pathlib import Path
 from urllib.parse import urlencode
@@ -596,7 +597,7 @@ async def _shenwan_level2_rows(hub: Hub, parent_id: str) -> list[dict]:
 
 
 async def _ths_hexin_v(hub: Hub) -> str:
-    """同花顺 ajax 需要 hexin-v。按服务器时间现算，缓存约 90 秒。"""
+    """同花顺 ajax 需要 hexin-v。优先纯 Python（EdgeOne 无 Node）；本地仍可回退 node。"""
     cached = hub.ths_hexin
     if cached and time.monotonic() - cached[0] < 90 and cached[1]:
         return cached[1]
@@ -606,25 +607,45 @@ async def _ths_hexin_v(hub: Hub) -> str:
         server_time = int(float(matched.group(1))) if matched else int(time.time())
     except UpstreamError:
         server_time = int(time.time())
+
+    from app.ths_hexin import make_hexin_v
+
+    try:
+        token = make_hexin_v(server_time=server_time, user_agent=USER_AGENT)
+    except Exception as exc:  # noqa: BLE001 — 再尝试 node 回退
+        token = ""
+        detail = str(exc)
+    else:
+        if token:
+            hub.ths_hexin = (time.monotonic(), token)
+            return token
+        detail = "纯 Python 未生成 hexin-v"
+
+    if shutil.which("node") is None:
+        raise UpstreamError("同花顺", f"没有 Node，且 Python hexin 失败：{detail}")
+
     opts = json.dumps({"serverTime": server_time, "userAgent": USER_AGENT})
     script = (
         "const { buildFingerprint, encodeHexinV } = require(process.argv[1]);"
         "process.stdout.write(encodeHexinV(buildFingerprint(JSON.parse(process.argv[2]))));"
     )
-    proc = await asyncio.create_subprocess_exec(
-        "node",
-        "-e",
-        script,
-        str(THS_HEXIN_JS),
-        opts,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "node",
+            "-e",
+            script,
+            str(THS_HEXIN_JS),
+            opts,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError as exc:
+        raise UpstreamError("同花顺", f"Node hexin 不可用：{detail or exc}") from exc
     stdout, stderr = await proc.communicate()
     token = (stdout or b"").decode().strip()
     if proc.returncode != 0 or not token:
-        detail = (stderr or b"").decode().strip() or "没有算出 hexin-v"
-        raise UpstreamError("同花顺", detail)
+        err = (stderr or b"").decode().strip() or detail or "没有算出 hexin-v"
+        raise UpstreamError("同花顺", err)
     hub.ths_hexin = (time.monotonic(), token)
     return token
 
@@ -778,13 +799,21 @@ async def _concept_rows(hub: Hub) -> list[dict]:
             row["_sample_codes"] = [item["code"] for item in stocks if item.get("code")]
 
     # 领涨和抽样涨停只补涨幅靠前一批；同花顺成分页容易限流，并发不宜过高。
+    # 无 Node 的 Serverless 环境再收紧一批，避免冷启动超时。
+    serverless = shutil.which("node") is None
+    leader_n = 8 if serverless else 40
     await asyncio.sleep(0.2)
-    await asyncio.gather(*(fill_leader(row) for row in ranked[:40]))
-    pools = None
     try:
-        pools = await get_pools(hub)
-    except UpstreamError:
-        pools = None
+        await asyncio.gather(*(fill_leader(row) for row in ranked[:leader_n]))
+    except Exception:
+        # 榜单指数已有，领涨缺失时仍返回概念表
+        pass
+    pools = None
+    if not serverless:
+        try:
+            pools = await get_pools(hub)
+        except UpstreamError:
+            pools = None
     if pools:
         zt = {item["code"] for item in pools["zt"]["rows"]}
         zb = {item["code"] for item in pools["zb"]["rows"]}
@@ -802,8 +831,33 @@ async def _concept_rows(hub: Hub) -> list[dict]:
     for row in ranked:
         row["source"] = THS_CONCEPT_SOURCE
         row["standard"] = THS_CONCEPT_SOURCE
-        row["stat_note"] = THS_CONCEPT_NOTE + "；涨跌家数来自概念指数；领涨与抽样涨停只补涨幅靠前约 40 个概念"
+        row["stat_note"] = (
+            THS_CONCEPT_NOTE
+            + f"；涨跌家数来自概念指数；领涨与抽样涨停只补涨幅靠前约 {leader_n} 个概念"
+        )
     return ranked
+
+
+async def _concept_search_index(hub: Hub) -> list[dict]:
+    """搜索用轻量概念目录：只拉 gnSection 名字，不补领涨/涨停。"""
+
+    async def factory():
+        html = await _ths_ajax(
+            hub,
+            "https://q.10jqka.com.cn/gn/index/field/199112/sort/desc/page/1/ajax/1/",
+            "https://q.10jqka.com.cn/gn/",
+        )
+        try:
+            rows = parse_ths_gn_section(html)
+        except ValueError as exc:
+            raise UpstreamError("同花顺概念", str(exc)) from exc
+        for row in rows:
+            row["kind"] = "concept"
+            row["source"] = THS_CONCEPT_SOURCE
+        return rows
+
+    data, _stale = await hub.store.fetch("concept-search-index", 600, factory, stale=3600)
+    return data
 
 
 async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[dict, bool]:
@@ -2585,6 +2639,34 @@ async def _attach_stock_boards(hub: Hub, stocks: list[dict]) -> list[dict]:
     return enriched
 
 
+def _board_search_label(row: dict) -> str:
+    nid = str(row.get("id") or "")
+    path = str(row.get("path") or "")
+    if nid.startswith("sw1_") or "申万一级" in path:
+        return "申万一级"
+    if nid.startswith("sw2_") or "申万二级" in path:
+        return "申万二级"
+    if nid.startswith("sw3_") or "申万三级" in path:
+        return "申万三级"
+    if (row.get("kind") or node_kind(nid)) == "concept" or nid.startswith(("ths_", "gn_", "chgn_")):
+        return "概念"
+    return "板块"
+
+
+def _board_parent_meta(catalog: list[dict], row: dict) -> tuple[str | None, str | None]:
+    nid = str(row.get("id") or "")
+    if not nid.startswith("sw2_"):
+        return None, None
+    family = shenwan_family(nid)
+    if not family:
+        return None, None
+    parent_id = f"sw1_{family}000"
+    for item in catalog:
+        if str(item.get("id") or "") == parent_id:
+            return parent_id, str(item.get("name") or "") or None
+    return parent_id, None
+
+
 async def search(hub: Hub, query: str) -> dict:
     text = (query or "").strip()
     if len(text) > 32:
@@ -2600,21 +2682,62 @@ async def search(hub: Hub, query: str) -> dict:
     concept_rows = hub.ths_concepts
     if not concept_rows:
         try:
-            concept_rows = await _concept_rows(hub)
+            concept_rows = await _concept_search_index(hub)
         except UpstreamError:
             concept_rows = []
-    for row in list(catalog) + list(concept_rows):
+
+    def match_score(row: dict) -> tuple[int, int, str]:
+        name = str(row.get("name") or "")
+        py = str(row.get("pinyin") or "")
+        ini = str(row.get("initials") or "")
+        nid = str(row.get("id") or "")
+        if name.lower() == lowered:
+            rank = 0
+        elif name.lower().startswith(lowered):
+            rank = 1
+        elif lowered in name.lower():
+            rank = 2
+        elif lowered in py.lower() or lowered in ini.lower():
+            rank = 3
+        elif lowered in nid.lower():
+            rank = 4
+        else:
+            return (99, 9, name)
+        # 优先：概念 / 二级 / 一级 / 三级
+        if nid.startswith(("ths_", "gn_", "chgn_")) or row.get("kind") == "concept":
+            kind_rank = 0
+        elif nid.startswith("sw2_"):
+            kind_rank = 1
+        elif nid.startswith("sw1_"):
+            kind_rank = 2
+        elif nid.startswith("sw3_"):
+            kind_rank = 4
+        else:
+            kind_rank = 3
+        return (rank, kind_rank, name)
+
+    candidates = []
+    for row in list(catalog) + list(concept_rows or []):
         hay = [row.get("name") or "", row.get("pinyin") or "", row.get("initials") or "", row.get("id") or ""]
-        if any(lowered in item.lower() for item in hay if item):
-            boards.append({
-                "type": "board",
-                "id": row["id"],
-                "name": row["name"],
-                "kind": row.get("kind") or node_kind(str(row["id"])) or "concept",
-                "path": row.get("path") or "",
-            })
-        if len(boards) >= 6:
-            break
+        if any(lowered in str(item).lower() for item in hay if item):
+            candidates.append(row)
+    candidates.sort(key=match_score)
+    for row in candidates[:8]:
+        parent_id, parent_name = _board_parent_meta(catalog, row)
+        label = _board_search_label(row)
+        path = row.get("path") or label
+        if label and label not in str(path):
+            path = f"{label} · {row.get('name') or ''}"
+        boards.append({
+            "type": "board",
+            "id": row["id"],
+            "name": row["name"],
+            "kind": row.get("kind") or node_kind(str(row["id"])) or "concept",
+            "path": path,
+            "label": label,
+            "parent_id": parent_id,
+            "parent_name": parent_name,
+        })
     stocks = []
     try:
         payload = await _json(

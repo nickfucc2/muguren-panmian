@@ -373,7 +373,16 @@ export interface Spec {
 }
 
 export type SearchHit =
-  | { type: "board"; id: string; name: string; kind: "industry" | "concept"; path: string }
+  | {
+      type: "board"
+      id: string
+      name: string
+      kind: "industry" | "concept"
+      path: string
+      label?: string
+      parent_id?: string | null
+      parent_name?: string | null
+    }
   | {
       type: "stock"
       code: string

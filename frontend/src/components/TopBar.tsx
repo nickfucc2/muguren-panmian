@@ -1,6 +1,16 @@
 import type { SearchHit, Session } from "../types"
 import { clock } from "../format"
 
+function hitLabel(hit: SearchHit): string {
+  if (hit.type === "stock") return hit.code
+  if (hit.label) return hit.label
+  if (hit.path?.includes("申万一级")) return "申万一级"
+  if (hit.path?.includes("申万二级")) return "申万二级"
+  if (hit.path?.includes("申万三级")) return "申万三级"
+  if (hit.kind === "industry") return "申万"
+  return "概念"
+}
+
 export function TopBar({
   session,
   quoteTime,
@@ -36,16 +46,16 @@ export function TopBar({
             <div className="mt-0.5 text-[11px] text-muted">短线盘面</div>
           </div>
         </div>
-        <div className="relative min-w-[220px] flex-1">
+        <div className="relative w-[168px] shrink-0 sm:w-[200px] md:w-[220px]">
           <input
             value={query}
             onChange={(event) => onQuery(event.target.value)}
-            placeholder="代码 / 名称 / 拼音"
-            aria-label="搜索股票或板块"
+            placeholder="个股 / 概念 / 板块"
+            aria-label="搜索个股、概念或申万板块"
             className="w-full rounded-md border border-line bg-panel px-2 py-1 text-[13px] outline-none placeholder:text-muted"
           />
           {query.trim() && (
-            <ul className="absolute z-40 mt-1 max-h-80 w-full overflow-auto rounded-lg border border-line bg-panel py-1 shadow-2xl" role="listbox">
+            <ul className="absolute z-40 mt-1 max-h-80 w-[min(320px,70vw)] overflow-auto rounded-lg border border-line bg-panel py-1 shadow-2xl" role="listbox">
               {hits.length === 0 && <li className="px-3 py-2 text-sm text-muted">没有匹配</li>}
               {hits.map((hit) => (
                 <li key={hit.type === "stock" ? hit.code : hit.id}>
@@ -59,20 +69,11 @@ export function TopBar({
                       {hit.type === "stock" && hit.board_path && (
                         <span className="block truncate text-[11px] text-muted">{hit.board_path}</span>
                       )}
+                      {hit.type === "board" && hit.path && (
+                        <span className="block truncate text-[11px] text-muted">{hit.path}</span>
+                      )}
                     </span>
-                    <span className="num shrink-0 text-[11px] text-muted">
-                      {hit.type === "stock"
-                        ? hit.code
-                        : hit.path?.includes("申万一级")
-                          ? "申万一级"
-                          : hit.path?.includes("申万二级")
-                            ? "申万二级"
-                            : hit.path?.includes("申万三级")
-                              ? "申万三级"
-                              : hit.kind === "industry"
-                                ? "申万"
-                                : "概念"}
-                    </span>
+                    <span className="num shrink-0 text-[11px] text-muted">{hitLabel(hit)}</span>
                   </button>
                 </li>
               ))}

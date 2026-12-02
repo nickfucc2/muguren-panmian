@@ -456,10 +456,34 @@ export default function App() {
           setFocusCode(null)
           setMode("board")
           setKind(hit.kind)
-          setLevel2Parent(null)
-          setLevel2Boards([])
           setLevel2Error("")
           setReturnBoard(null)
+          // 搜到申万二级时，带上一级父板块，方便左侧停在二级列表
+          if (hit.kind === "industry" && hit.id.startsWith("sw2_") && hit.parent_id) {
+            setLevel2Parent({
+              id: hit.parent_id,
+              name: hit.parent_name || hit.parent_id,
+              kind: "industry",
+              count: null,
+              pct: null,
+              amount: null,
+              leader_code: null,
+              leader_name: null,
+              leader_pct: null,
+              up: null,
+              down: null,
+              flat: null,
+              speed: null,
+              vs_open: null,
+              limit_up: null,
+              broken: null,
+              limit_down: null,
+            })
+            setLevel2Boards([])
+          } else {
+            setLevel2Parent(null)
+            setLevel2Boards([])
+          }
           setSelection({ id: hit.id, name: hit.name, kind: hit.kind, pinned: true })
         }}
       />
