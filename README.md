@@ -50,10 +50,12 @@ docker run --rm -p 8080:8080 -e PORT=8080 muguren-panmian
 
 放到 Render、Railway、Fly 这类平台时，按一个 Docker Web 服务来配：
 
+- 源码需要在 **GitHub / GitLab / Bitbucket**（Render 不能直接拉 Cursor Origin 私有仓）
 - 用仓库根目录的 `Dockerfile`，构建上下文也是仓库根目录
 - 平台会注入 `$PORT`，容器监听这个端口
 - 健康检查路径填 `/api/health`
-- 仓库里的 `render.yaml` 就是这一份服务的 Render 蓝图；其他平台用同样的镜像和健康检查即可
+- 仓库里的 `render.yaml` 是 Render Blueprint：默认 **Free**（闲置约 15 分钟会休眠）；要常开可改成 `starter`（约 $7/月）
+- 第一次在 Render 连上该仓库的 `main` 并部署后，之后只要 `git push` 到同一分支就会自动发版；任意有推送权限的人或 agent 都能更新网页
 
 不要在这里填写第三方主机的账号。镜像本身不依赖密钥。
 
