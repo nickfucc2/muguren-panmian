@@ -90,7 +90,7 @@ docker run --rm -p 8080:8080 -e PORT=8080 shengying-workbench
 backend/.venv/bin/python backend/scripts/backtest_adapt.py --days 80 --per-board 25
 ```
 
-最近一次结果写在 `backend/backtests/sy-adapt-1-hist.md`。抽样约 230 股、近 80 个交易日：次日收益的日均 Rank IC 接近 0；最高分位略好于最低分位，但中间不单调。适合当盘中初筛，不适合当预测信号。
+最近一次结果写在 `backend/backtests/sy-adapt-1-hist.md`。抽样约 250 股、近 80 个交易日：全样本次日上涨成功率约 45%；适配度 ≥80 约 53%，平均收益更高，但分位排序并不单调，Rank IC 仍接近 0。这是离线验证，不是页面上的回测板块。
 
 ## 行情从哪来，多久刷新
 
