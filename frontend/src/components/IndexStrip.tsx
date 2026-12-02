@@ -17,16 +17,17 @@ export function IndexStrip({
   breadth: Breadth | null
   breadthError: string
 }) {
-  const breadthCells = [
-    ["上涨", breadth?.up, "up"],
-    ["下跌", breadth?.down, "down"],
-    ["平盘", breadth?.flat, "flat"],
-    ["涨占比", breadth?.up_ratio == null ? null : `${breadth.up_ratio.toFixed(1)}%`, "flat"],
+  const limitCells = [
     ["涨停", breadth?.limit_up, "up"],
     ["炸板", breadth?.broken, "flat"],
     ["跌停", breadth?.limit_down, "down"],
     ["炸板率", breadth?.broken_rate == null ? null : `${breadth.broken_rate.toFixed(1)}%`, "flat"],
   ] as const
+
+  const upCount = breadth?.up
+  const downCount = breadth?.down
+  const flatCount = breadth?.flat
+  const upRatio = breadth?.up_ratio == null ? null : `${Math.round(breadth.up_ratio)}%`
 
   const cards = items.length
     ? items
@@ -74,7 +75,20 @@ export function IndexStrip({
         </div>
 
         <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 xl:justify-end">
-          {breadthCells.map(([label, value, tone]) => (
+          <div className="shrink-0 leading-none" aria-label="涨跌平与上涨比例">
+            <div className="text-[10px] text-muted">涨/跌/平/上涨比例</div>
+            <div className="num mt-0.5 text-[13px] font-medium">
+              <span className="text-up">{upCount == null ? "—" : num(upCount, 0)}</span>
+              <span className="text-muted">/</span>
+              <span className="text-down">{downCount == null ? "—" : num(downCount, 0)}</span>
+              <span className="text-muted">/</span>
+              <span className="text-paper">{flatCount == null ? "—" : num(flatCount, 0)}</span>
+              <span className="text-muted">/</span>
+              <span className="text-up">{upRatio ?? "—"}</span>
+            </div>
+          </div>
+
+          {limitCells.map(([label, value, tone]) => (
             <span key={label} className="shrink-0 text-[11px] leading-none">
               <span className="text-muted">{label}</span>
               <span className={`num ml-1 ${tone === "up" ? "text-up" : tone === "down" ? "text-down" : "text-paper"}`}>
