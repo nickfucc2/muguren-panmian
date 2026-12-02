@@ -4,8 +4,6 @@
   "outputDirectory": "frontend/dist",
   "nodeVersion": "22.11.0",
   "cloudFunctions": {
-    "python": {
-      "maxDuration": 120
-    }
+    "maxDuration": 120
   }
 }
