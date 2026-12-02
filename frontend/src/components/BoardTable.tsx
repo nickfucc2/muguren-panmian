@@ -11,7 +11,6 @@ export function BoardTable({
   items,
   selectedId,
   error,
-  stale,
   source,
   drillParent,
   loading,
@@ -24,7 +23,6 @@ export function BoardTable({
   items: Board[]
   selectedId: string | null
   error: string
-  stale: boolean
   source: string
   drillParent: string | null
   loading: boolean
@@ -63,7 +61,6 @@ export function BoardTable({
                   : "行业榜是申万2021一级，点「二级」看更细的行业"
             }
           >
-            {stale ? "稍早快照 · " : ""}
             {drillParent ? `二级 · ${drillParent}` : source || (kind === "concept" ? "同花顺概念" : "申万一级")}
           </span>
         </div>

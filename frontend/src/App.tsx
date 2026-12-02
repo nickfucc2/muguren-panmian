@@ -38,7 +38,6 @@ export default function App() {
   const [spec, setSpec] = useState<Spec | null>(null)
   const [showSpec, setShowSpec] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [stale, setStale] = useState(false)
   const [errors, setErrors] = useState({ indices: "", global: "", breadth: "", boards: "", stocks: "" })
   const [stockLoading, setStockLoading] = useState(false)
   const [focusCode, setFocusCode] = useState<string | null>(null)
@@ -109,7 +108,6 @@ export default function App() {
         const res = await api<Indices>("/api/indices")
         if (!dead) {
           setIndices(res.data)
-          setStale(res.stale)
           setErrors((prev) => ({ ...prev, indices: "" }))
         }
       } catch (err) {
@@ -140,7 +138,6 @@ export default function App() {
         if (!dead) {
           if (res.data.items?.length) setGlobals(res.data.items)
           setErrors((prev) => ({ ...prev, global: "" }))
-          if (res.stale) setStale(true)
         }
       } catch (err) {
         // 外围多为旧数：已有旧照就继续展示，不刷红字 502。
@@ -200,7 +197,6 @@ export default function App() {
         if (!dead) {
           const items = res.data.items.filter((item) => item.kind === kind)
           setBoards(items)
-          setStale((prev) => prev || res.stale)
           setErrors((prev) => ({ ...prev, boards: "" }))
         }
       } catch (err) {
@@ -301,7 +297,6 @@ export default function App() {
         const res = await api<StockList>(path)
         if (!dead) {
           setStockData(res.data)
-          setStale(Boolean(res.stale))
           setErrors((prev) => ({ ...prev, stocks: "" }))
           if (mode === "strategy") setStrategyCount((res.data.items || []).length)
         }
@@ -430,7 +425,6 @@ export default function App() {
         quoteTime={indices?.quote_time || null}
         quoteDate={indices?.quote_date || null}
         busy={busy}
-        stale={stale}
         query={query}
         hits={hits}
         onQuery={setQuery}
@@ -517,7 +511,6 @@ export default function App() {
             items={shownBoards}
             selectedId={mode === "board" ? selection?.id || null : null}
             error={level2Parent && kind === "industry" ? level2Error : errors.boards}
-            stale={stale}
             source={(level2Parent && kind === "industry" ? level2Boards[0]?.source : boards[0]?.source) || ""}
             drillParent={level2Parent && kind === "industry" ? level2Parent.name : null}
             loading={(boardsLoading && boards.length === 0) || (level2Loading && kind === "industry" && Boolean(level2Parent))}
@@ -592,7 +585,6 @@ export default function App() {
           list={visibleStocks}
           error={errors.stocks}
           loading={stockLoading}
-          stale={stale}
           boardName={
             mode === "market"
               ? visibleStocks?.name || "全市场"

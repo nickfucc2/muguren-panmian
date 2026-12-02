@@ -66,7 +66,6 @@ export function StockTable({
   list,
   error,
   loading,
-  stale,
   boardName,
   stars,
   strategyCount = 0,
@@ -86,7 +85,6 @@ export function StockTable({
   list: StockList | null
   error: string
   loading: boolean
-  stale: boolean
   boardName: string
   stars: string[]
   strategyCount?: number
@@ -246,7 +244,6 @@ export function StockTable({
         </div>
       </header>
       <p className="px-2 py-0.5 text-[11px] leading-4 text-muted">
-        {stale ? "沿用稍早快照。 " : ""}
         {list?.slice_note || (loading ? "个股加载中" : "")}
         {list?.industry_note ? ` 板块比较：${list.industry_note}。` : ""}
         {error ? ` ${error}` : ""}
