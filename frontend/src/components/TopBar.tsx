@@ -29,9 +29,12 @@ export function TopBar({
       <div className="mx-auto flex max-w-[1680px] flex-wrap items-center gap-2 px-3 py-1">
         <div className="flex items-center gap-2">
           <span className="grid h-7 w-7 place-items-center rounded border border-seal text-sm text-paper" aria-hidden="true">
-            胜
+            牧
           </span>
-          <div className="text-sm font-medium leading-none">胜赢工作台</div>
+          <div className="leading-none">
+            <div className="text-sm font-medium">牧股人</div>
+            <div className="mt-0.5 text-[11px] text-muted">短线盘面</div>
+          </div>
         </div>
         <div className="relative min-w-[220px] flex-1">
           <input

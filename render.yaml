@@ -1,7 +1,7 @@
 # 一个 Docker Web 服务。平台注入 PORT，进程监听该端口。
 services:
   - type: web
-    name: shengying-workbench
+    name: muguren-panmian
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .

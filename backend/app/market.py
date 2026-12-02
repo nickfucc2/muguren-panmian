@@ -111,7 +111,7 @@ class Hub:
     def start_warmer(self) -> None:
         if self._warm_task is None or self._warm_task.done():
             self._warm_stop = asyncio.Event()
-            self._warm_task = asyncio.create_task(warm_loop(self), name="shengying-warmer")
+            self._warm_task = asyncio.create_task(warm_loop(self), name="muguren-warmer")
 
     async def aclose(self) -> None:
         self._warm_stop.set()
@@ -2431,7 +2431,7 @@ def _hot_public_item(raw: dict, scored: dict | None) -> dict:
 
 
 async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
-    """三家公开热榜对照，并给每只股票补上胜赢适配度。"""
+    """三家公开热榜对照，并给每只股票补上牧股人适配度。"""
     info = session_info()
     preferred = clean_node(node) if node else ""
     cache_key = f"hot:{preferred or 'none'}"
@@ -2506,7 +2506,7 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
             "columns": columns,
             "merged": merged,
             "errors": errors,
-            "note": "三列分别是东财人气榜、股吧热股（飙升）、同花顺热榜；右侧适配度是胜赢算法，按当前板块或申万一级对齐。不是荐股。",
+            "note": "三列分别是东财人气榜、股吧热股（飙升）、同花顺热榜；右侧适配度是牧股人算法，按当前板块或申万一级对齐。不是荐股。",
             "node": preferred or None,
         }
 

@@ -1,4 +1,4 @@
-"""胜赢工作台 HTTP 接口。
+"""牧股人 · 短线盘面 HTTP 接口。
 
 开发时页面由 Vite 提供。生产构建把 frontend/dist 交给本进程：
 /api/* 仍是接口，其余路径返回构建产物，找不到的页面回退到 index.html。
@@ -47,7 +47,7 @@ async def lifespan(app: FastAPI):
     await hub.aclose()
 
 
-app = FastAPI(title="胜赢工作台", lifespan=lifespan)
+app = FastAPI(title="牧股人 · 短线盘面", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -71,7 +71,7 @@ def hub_of(request: Request) -> Hub:
 @app.get("/api/health")
 def health():
     info = session_info()
-    return {"status": "ok", "app": "shengying", "time": info["now"], "phase": info["phase"]}
+    return {"status": "ok", "app": "muguren", "time": info["now"], "phase": info["phase"]}
 
 
 @app.get("/api/session")
@@ -81,7 +81,7 @@ def session():
 
 @app.get("/api/score/spec")
 def score_spec():
-    return ok(spec_payload(), source="胜赢工作台")
+    return ok(spec_payload(), source="牧股人 · 短线盘面")
 
 
 @app.get("/api/indices")

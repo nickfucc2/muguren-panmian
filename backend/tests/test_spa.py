@@ -6,19 +6,19 @@ from app.main import app
 def test_spa_serves_index_and_leaves_api_alone(tmp_path, monkeypatch):
     dist = tmp_path / "dist"
     dist.mkdir()
-    (dist / "index.html").write_text("<!doctype html><title>胜赢工作台</title>", encoding="utf-8")
+    (dist / "index.html").write_text("<!doctype html><title>牧股人 · 短线盘面</title>", encoding="utf-8")
     (dist / "favicon.svg").write_text("<svg></svg>", encoding="utf-8")
     monkeypatch.setenv("STATIC_DIR", str(dist))
 
     with TestClient(app) as client:
         page = client.get("/")
         assert page.status_code == 200
-        assert "胜赢工作台" in page.text
+        assert "牧股人 · 短线盘面" in page.text
         assert "text/html" in page.headers["content-type"]
 
         fallback = client.get("/industry/electron")
         assert fallback.status_code == 200
-        assert "胜赢工作台" in fallback.text
+        assert "牧股人 · 短线盘面" in fallback.text
 
         icon = client.get("/favicon.svg")
         assert icon.status_code == 200

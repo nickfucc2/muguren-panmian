@@ -9,7 +9,7 @@ def test_health_and_score_spec():
         assert health.status_code == 200
         body = health.json()
         assert body["status"] == "ok"
-        assert body["app"] == "shengying"
+        assert body["app"] == "muguren"
 
         spec = client.get("/api/score/spec")
         assert spec.status_code == 200
