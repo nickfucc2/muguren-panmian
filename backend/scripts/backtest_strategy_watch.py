@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""回测「进军 + 板块涨停多且有梯队 + 适配度≥80 + 当日涨幅 5%~7%」策略池。
+"""回测「进军 + 板块涨停多且有梯队 + 适配度≥80 + 当日涨幅带」策略池。
 
 公开限制：
 - 进军：用同花顺全A(883957)日K，按工作台同一套 close_statuses 回放。
@@ -43,11 +43,11 @@ from backtest_adapt import (  # noqa: E402
 OUT_JSON = ROOT / "backtests" / "strategy-watch-hist.json"
 OUT_MD = ROOT / "backtests" / "strategy-watch-hist.md"
 
-# 策略阈值（写死，避免回测时拍脑袋漂移）
+# 策略阈值默认值；可用命令行覆盖涨幅带
 MIN_BOARD_ZT = 3
 SCORE_MIN = 80.0
-PCT_LO = 5.0
-PCT_HI = 7.0
+PCT_LO = 4.0
+PCT_HI = 8.0
 
 
 def _iso(date: str) -> str:
@@ -160,6 +160,9 @@ def build_strategy_samples(
     universe: list[dict],
     bars: dict[str, list[dict]],
     march_by_date: dict[str, str],
+    *,
+    pct_lo: float = PCT_LO,
+    pct_hi: float = PCT_HI,
 ) -> tuple[list[dict], list[dict]]:
     board_of = {u["code"]: u["board_id"] for u in universe}
     name_of = {u["code"]: u["name"] for u in universe}
@@ -255,7 +258,7 @@ def build_strategy_samples(
                 "march": march == "进军",
                 "board_ok": bid in qualified_boards,
                 "score_ok": scored["score"] >= SCORE_MIN,
-                "pct_band": PCT_LO <= pct <= PCT_HI,
+                "pct_band": pct_lo <= pct <= pct_hi,
             }
             selected = all(flags.values())
             if selected:
@@ -312,7 +315,7 @@ def _subset_stats(rows: list[dict], label: str) -> dict:
     }
 
 
-def summarize(picks: list[dict], day_stats: list[dict]) -> dict:
+def summarize(picks: list[dict], day_stats: list[dict], *, pct_lo: float, pct_hi: float) -> dict:
     def filt(*keys: str) -> list[dict]:
         out = picks
         mapping = {
@@ -331,18 +334,20 @@ def summarize(picks: list[dict], day_stats: list[dict]) -> dict:
         _subset_stats(filt("march"), "仅进军日个股"),
         _subset_stats(filt("board"), "仅板块涨停多+梯队"),
         _subset_stats(filt("score"), "仅适配度≥80"),
-        _subset_stats(filt("band"), "仅涨幅5%~7%"),
-        _subset_stats(filt("score", "band"), "≥80 且 5%~7%"),
-        _subset_stats(filt("march", "score", "band"), "进军 + ≥80 + 5%~7%"),
+        _subset_stats(filt("band"), f"仅涨幅{pct_lo:g}%~{pct_hi:g}%"),
+        _subset_stats(filt("score", "band"), f"≥80 且 {pct_lo:g}%~{pct_hi:g}%"),
+        _subset_stats(filt("march", "score", "band"), f"进军 + ≥80 + {pct_lo:g}%~{pct_hi:g}%"),
         _subset_stats(filt("selected"), "完整策略"),
     ]
 
     # 灵敏度：完整策略样本过少时，看仍保留策略精神的放宽版
     sens_defs = [
         ("进军+板块合格+≥80", lambda r: r["march"] and r["board_ok"] and r["score_ok"]),
+        ("进军+板块合格+≥80+涨幅4%~8%", lambda r: r["march"] and r["board_ok"] and r["score_ok"] and 4 <= r["pct"] <= 8),
+        ("进军+板块合格+≥80+涨幅5%~7%", lambda r: r["march"] and r["board_ok"] and r["score_ok"] and 5 <= r["pct"] <= 7),
         ("进军+板块合格+≥80+涨幅3%~8%", lambda r: r["march"] and r["board_ok"] and r["score_ok"] and 3 <= r["pct"] <= 8),
         ("进军+板块合格+≥80+涨幅5%~9.5%", lambda r: r["march"] and r["board_ok"] and r["score_ok"] and 5 <= r["pct"] <= 9.5),
-        ("进军+板块合格+涨幅5%~7%", lambda r: r["march"] and r["board_ok"] and r["pct_band"]),
+        ("进军+板块合格+涨幅4%~8%", lambda r: r["march"] and r["board_ok"] and 4 <= r["pct"] <= 8),
         ("进军+板块合格", lambda r: r["march"] and r["board_ok"]),
     ]
     sensitivity = [_subset_stats([r for r in picks if pred(r)], label) for label, pred in sens_defs]
@@ -363,8 +368,8 @@ def summarize(picks: list[dict], day_stats: list[dict]) -> dict:
         "thresholds": {
             "min_board_zt": MIN_BOARD_ZT,
             "score_min": SCORE_MIN,
-            "pct_lo": PCT_LO,
-            "pct_hi": PCT_HI,
+            "pct_lo": pct_lo,
+            "pct_hi": pct_hi,
             "ladder_rule": "板块内至少两个不同连板高度（日线近似）",
         },
         "coverage": {
@@ -379,7 +384,9 @@ def summarize(picks: list[dict], day_stats: list[dict]) -> dict:
             else 0,
             "march_board_score80_n": len(march_board_score),
             "march_board_score80_pct_median": round(pcts[len(pcts) // 2], 2) if pcts else None,
-            "march_board_score80_in_5_7": sum(1 for r in march_board_score if PCT_LO <= r["pct"] <= PCT_HI),
+            "march_board_score80_in_band": sum(1 for r in march_board_score if pct_lo <= r["pct"] <= pct_hi),
+            "march_board_score80_in_5_7": sum(1 for r in march_board_score if 5 <= r["pct"] <= 7),
+            "march_board_score80_in_4_8": sum(1 for r in march_board_score if 4 <= r["pct"] <= 8),
         },
         "ablation": abl,
         "sensitivity": sensitivity,
@@ -398,8 +405,11 @@ def summarize(picks: list[dict], day_stats: list[dict]) -> dict:
             for r in selected[:20]
         ],
         "verdict": (
-            "完整策略样本过少，无法下结论；5%~7% 与「板块涨停多+高分」很少同时出现，"
-            "因为合格板块里的高分股中位涨幅往往已接近涨停。"
+            (
+                f"完整策略样本过少（n={full['n']}），无法下结论；"
+                f"{pct_lo:g}%~{pct_hi:g}% 与「板块涨停多+高分」很少同时出现，"
+                "因为合格板块里的高分股中位涨幅往往已接近涨停。"
+            )
             if full["n"] < 30
             else "完整策略有足够样本，见对照表。"
         ),
@@ -407,6 +417,8 @@ def summarize(picks: list[dict], day_stats: list[dict]) -> dict:
 
 
 def render_md(meta: dict, summary: dict) -> str:
+    pct_lo = summary["thresholds"]["pct_lo"]
+    pct_hi = summary["thresholds"]["pct_hi"]
     lines = [
         "# 策略自选池回测",
         "",
@@ -414,12 +426,13 @@ def render_md(meta: dict, summary: dict) -> str:
         f"- 适配度版本：{meta['score_version']}（历史子集）",
         f"- 股票数：{meta['n_stocks']}，板块数：{meta['n_boards']}，交易日：{summary['coverage']['n_days']}",
         f"- 进军日：{summary['coverage']['n_march_days']}，有候选日：{summary['coverage']['n_days_with_picks']}",
+        f"- 涨幅带：{pct_lo:g}%~{pct_hi:g}%",
         "",
         "## 策略定义",
         "",
         "1. 同花顺全A 收盘回放为 **进军**",
         f"2. 所属申万一级在样本内近似涨停数 ≥ **{MIN_BOARD_ZT}**，且 **有梯队**（≥2 个连板高度）",
-        f"3. 适配度 ≥ **{SCORE_MIN:g}**，当日涨幅在 **{PCT_LO:g}%~{PCT_HI:g}%**",
+        f"3. 适配度 ≥ **{SCORE_MIN:g}**，当日涨幅在 **{pct_lo:g}%~{pct_hi:g}%**",
         "4. 标签：次日收盘相对当日收盘；成功 = 次日收盘上涨",
         "",
         "## 成功率对照",
@@ -439,7 +452,9 @@ def render_md(meta: dict, summary: dict) -> str:
             f"- 完整策略相对全样本的成功率差：**{summary['strategy_vs_all_hit_lift']}**",
             f"- 判定：{summary.get('verdict')}",
             f"- 进军且板块合格且≥80 的样本数：**{summary['coverage'].get('march_board_score80_n')}**，"
-            f"其中落在 5%~7% 的只有 **{summary['coverage'].get('march_board_score80_in_5_7')}** 条；"
+            f"落在 {pct_lo:g}%~{pct_hi:g}%：**{summary['coverage'].get('march_board_score80_in_band')}** 条，"
+            f"落在 5%~7%：**{summary['coverage'].get('march_board_score80_in_5_7')}** 条，"
+            f"落在 4%~8%：**{summary['coverage'].get('march_board_score80_in_4_8')}** 条；"
             f"该子集涨幅中位数 **{summary['coverage'].get('march_board_score80_pct_median')}%**。",
             "",
             "## 放宽版灵敏度",
@@ -470,7 +485,7 @@ def render_md(meta: dict, summary: dict) -> str:
     return "\n".join(lines)
 
 
-async def run(days: int, per_board: int) -> dict:
+async def run(days: int, per_board: int, pct_lo: float, pct_hi: float) -> dict:
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     started = time.time()
     async with httpx.AsyncClient(timeout=httpx.Timeout(25.0)) as client:
@@ -490,19 +505,23 @@ async def run(days: int, per_board: int) -> dict:
         if result:
             bars[item["code"]] = result
 
-    picks, day_stats = build_strategy_samples(universe, bars, march_by_date)
+    picks, day_stats = build_strategy_samples(
+        universe, bars, march_by_date, pct_lo=pct_lo, pct_hi=pct_hi
+    )
     # 只用最近 days 个交易日的信号（前面留给连板）
     keep_dates = sorted({p["date"] for p in picks})[-days:]
     keep = set(keep_dates)
     picks = [p for p in picks if p["date"] in keep]
     day_stats = [d for d in day_stats if d["date"] in keep]
-    summary = summarize(picks, day_stats)
+    summary = summarize(picks, day_stats, pct_lo=pct_lo, pct_hi=pct_hi)
     meta = {
         "generated_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
         "score_version": VERSION,
         "variant": "strategy-watch-hist",
         "days_requested": days,
         "per_board": per_board,
+        "pct_lo": pct_lo,
+        "pct_hi": pct_hi,
         "n_stocks": len(bars),
         "n_boards": len({u["board_id"] for u in universe}),
         "fetch_errors": errors,
@@ -518,10 +537,14 @@ async def run(days: int, per_board: int) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--days", type=int, default=120)
+    parser.add_argument("--days", type=int, default=250)
     parser.add_argument("--per-board", type=int, default=40)
+    parser.add_argument("--pct-lo", type=float, default=PCT_LO)
+    parser.add_argument("--pct-hi", type=float, default=PCT_HI)
     args = parser.parse_args()
-    result = asyncio.run(run(days=args.days, per_board=args.per_board))
+    result = asyncio.run(
+        run(days=args.days, per_board=args.per_board, pct_lo=args.pct_lo, pct_hi=args.pct_hi)
+    )
     print(json.dumps(result["meta"], ensure_ascii=False, indent=2))
     print("---")
     print(json.dumps(result["summary"]["ablation"], ensure_ascii=False, indent=2))
