@@ -40,6 +40,16 @@ body {
   line-height: 1.25;
 }
 
+/* 板块表里的家数/涨停计数列：数字短，收紧左右空隙 */
+.dense th.compact-count,
+.dense td.compact-count {
+  width: 1%;
+  padding-left: 2px;
+  padding-right: 2px;
+  text-align: right;
+  white-space: nowrap;
+}
+
 .scroll {
   scrollbar-color: #3c4636 transparent;
   scrollbar-width: thin;

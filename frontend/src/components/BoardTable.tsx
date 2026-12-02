@@ -71,12 +71,20 @@ export function BoardTable({
       {error && <p className="px-3 py-4 text-sm text-up">{error}</p>}
       {!error && (
         <div className="scroll min-h-0 flex-1 overflow-auto">
-          <table className="dense w-full min-w-[720px] border-collapse text-left text-[12px]">
+          <table className="dense w-full min-w-[640px] border-collapse text-left text-[12px]">
             <thead className="sticky top-0 bg-panel text-[11px] text-muted">
               <tr>
-                {["名称", "涨", "跌", "平", "均涨幅", "较开盘", "涨速", "涨停", "炸板", "跌停", "领涨"].map((label) => (
+                <th className="font-normal">名称</th>
+                {["涨", "跌", "平"].map((label) => (
+                  <th key={label} className="compact-count font-normal">{label}</th>
+                ))}
+                {["均涨幅", "较开盘", "涨速"].map((label) => (
                   <th key={label} className="font-normal">{label}</th>
                 ))}
+                {["涨停", "炸板", "跌停"].map((label) => (
+                  <th key={label} className="compact-count font-normal">{label}</th>
+                ))}
+                <th className="font-normal">领涨</th>
               </tr>
             </thead>
             <tbody>
@@ -104,15 +112,15 @@ export function BoardTable({
                     </div>
                     <div className="text-[11px] text-muted">{item.count == null ? "" : `${item.count} 家`}</div>
                   </td>
-                  <td className="num text-up">{cell(item.up)}</td>
-                  <td className="num text-down">{cell(item.down)}</td>
-                  <td className="num text-muted">{cell(item.flat)}</td>
+                  <td className="compact-count num text-up">{cell(item.up)}</td>
+                  <td className="compact-count num text-down">{cell(item.down)}</td>
+                  <td className="compact-count num text-muted">{cell(item.flat)}</td>
                   <td className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</td>
                   <td className={`num ${toneClass(item.vs_open)}`}>{pct(item.vs_open)}</td>
                   <td className={`num ${toneClass(item.speed)}`}>{pct(item.speed)}</td>
-                  <td className="num">{cell(item.limit_up)}</td>
-                  <td className="num">{cell(item.broken)}</td>
-                  <td className="num">{cell(item.limit_down)}</td>
+                  <td className="compact-count num">{cell(item.limit_up)}</td>
+                  <td className="compact-count num">{cell(item.broken)}</td>
+                  <td className="compact-count num">{cell(item.limit_down)}</td>
                   <td>
                     <span>{item.leader_name || "—"}</span>
                     <span className={`num ml-1 ${toneClass(item.leader_pct)}`}>{item.leader_pct == null ? "" : pct(item.leader_pct)}</span>
