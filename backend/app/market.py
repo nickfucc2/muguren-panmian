@@ -89,7 +89,7 @@ class Hub:
             timeout=httpx.Timeout(8.0),
             headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
             follow_redirects=True,
-            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
         )
         self.store = Store()
         self.tape = Tape()
@@ -104,8 +104,23 @@ class Hub:
         self.ths_history: dict[str, tuple[float, list, list]] = {}
         self.ths_hexin: tuple[float, str] | None = None
         self.ths_concepts: list[dict] = []
+        self.warm_node: str | None = None
+        self._warm_task: asyncio.Task | None = None
+        self._warm_stop = asyncio.Event()
+
+    def start_warmer(self) -> None:
+        if self._warm_task is None or self._warm_task.done():
+            self._warm_stop = asyncio.Event()
+            self._warm_task = asyncio.create_task(warm_loop(self), name="shengying-warmer")
 
     async def aclose(self) -> None:
+        self._warm_stop.set()
+        if self._warm_task is not None:
+            try:
+                await asyncio.wait_for(self._warm_task, timeout=2)
+            except (asyncio.TimeoutError, Exception):
+                self._warm_task.cancel()
+            self._warm_task = None
         await self.http.aclose()
 
 
@@ -286,7 +301,7 @@ async def get_indices(hub: Hub) -> tuple[dict, bool]:
             "session": info["label"],
         }
 
-    data, stale = await hub.store.fetch("indices", ttl_for("indices", info), factory, stale=900)
+    data, stale = await hub.store.fetch("indices", ttl_for("indices", info), factory, stale=900, prefer_stale=True)
     return data, stale
 
 
@@ -437,7 +452,7 @@ async def get_breadth(hub: Hub) -> tuple[dict, bool]:
             "note": "上涨、下跌、平盘来自东方财富涨跌分布；涨停、炸板、跌停来自涨停专题。炸板率 = 炸板 / (涨停 + 炸板)。",
         }
 
-    return await hub.store.fetch("breadth", ttl_for("heavy", info), factory, stale=900)
+    return await hub.store.fetch("breadth", ttl_for("heavy", info), factory, stale=900, prefer_stale=True)
 
 
 async def _flow_pages(hub: Hub, fenlei: str) -> list[dict]:
@@ -493,7 +508,7 @@ async def _shenwan_industry_rows(hub: Hub) -> list[dict]:
     except ValueError as exc:
         raise UpstreamError(SHENWAN_LEVEL1_SOURCE, "拿到的行业目录不是申万2021一级") from exc
 
-    semaphore = asyncio.Semaphore(4)
+    semaphore = asyncio.Semaphore(8)
 
     async def load(node: dict):
         async with semaphore:
@@ -544,7 +559,7 @@ async def _shenwan_level2_rows(hub: Hub, parent_id: str) -> list[dict]:
     except ValueError as exc:
         raise UpstreamError(SHENWAN_LEVEL2_SOURCE, str(exc)) from exc
     parent = next(row for row in catalog if row.get("id") == parent_id)
-    semaphore = asyncio.Semaphore(4)
+    semaphore = asyncio.Semaphore(8)
 
     async def load(node: dict):
         async with semaphore:
@@ -829,27 +844,50 @@ async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[di
         ttl = 90 if info["active"] else 300
         stale = 1200
     cache_key = f"boards-sw2-{parent}" if parent else f"boards-{kind}"
-    return await hub.store.fetch(cache_key, ttl, factory, stale=stale, fail_cooldown=20)
+    return await hub.store.fetch(cache_key, ttl, factory, stale=stale, fail_cooldown=20, prefer_stale=True)
+
+
+async def _sina_page(hub: Hub, node: str, page: int, num: int, sort: str):
+    payload = await _json(
+        hub,
+        "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
+        {"page": page, "num": num, "sort": sort, "asc": 0, "node": node, "symbol": ""},
+        8,
+        "新浪行情",
+    )
+    if payload is None:
+        return []
+    if isinstance(payload, dict) and payload.get("__ERROR"):
+        raise UpstreamError("新浪行情", payload.get("__ERRORMSG") or "板块成分查询失败")
+    if not isinstance(payload, list):
+        raise UpstreamError("新浪行情", "成分股格式异常")
+    return payload
 
 
 async def _sina_stocks(hub: Hub, node: str, pages: int, num: int, sort: str) -> tuple[list[dict], bool]:
-    rows = []
-    seen = set()
-    truncated = False
-    for page in range(1, pages + 1):
-        payload = await _json(
-            hub,
-            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
-            {"page": page, "num": num, "sort": sort, "asc": 0, "node": node, "symbol": ""},
-            8,
-            "新浪行情",
+    """先拉第 1 页，若还有下一页则并行拉剩余页，缩短串行等待。"""
+    first = await _sina_page(hub, node, 1, num, sort)
+    payloads: list[list] = [first]
+    if len(first) >= num and pages > 1:
+        rest = await asyncio.gather(
+            *[_sina_page(hub, node, page, num, sort) for page in range(2, pages + 1)],
+            return_exceptions=True,
         )
-        if payload is None:
+        for item in rest:
+            if isinstance(item, UpstreamError):
+                raise item
+            if isinstance(item, Exception):
+                raise UpstreamError("新浪行情", "板块成分查询失败") from item
+            if not isinstance(item, list):
+                raise UpstreamError("新浪行情", "成分股格式异常")
+            payloads.append(item)
+
+    rows: list[dict] = []
+    seen: set[str] = set()
+    truncated = False
+    for page_index, payload in enumerate(payloads, start=1):
+        if not payload:
             break
-        if isinstance(payload, dict) and payload.get("__ERROR"):
-            raise UpstreamError("新浪行情", payload.get("__ERRORMSG") or "板块成分查询失败")
-        if not isinstance(payload, list):
-            raise UpstreamError("新浪行情", "成分股格式异常")
         fresh = 0
         for item in payload:
             if not isinstance(item, dict):
@@ -862,20 +900,27 @@ async def _sina_stocks(hub: Hub, node: str, pages: int, num: int, sort: str) -> 
             fresh += 1
         if fresh == 0 or len(payload) < num:
             break
-        if page == pages and len(payload) >= num:
+        if page_index == pages and len(payload) >= num:
             truncated = True
     return rows, truncated
 
 
 async def _enrich_tencent(hub: Hub, rows: list[dict]) -> None:
     symbols = [tencent_symbol(row["code"]) for row in rows]
-    found: dict[str, dict] = {}
-    for offset in range(0, len(symbols), 40):
-        chunk = symbols[offset:offset + 40]
-        if not chunk:
-            continue
+    if not symbols:
+        return
+    chunks = [symbols[offset:offset + 40] for offset in range(0, len(symbols), 40)]
+
+    async def one(chunk: list[str]) -> list[dict]:
         text = await _request(hub, "https://qt.gtimg.cn/q=" + ",".join(chunk), None, 8, "腾讯行情", "gbk")
-        for quote in parse_tencent_quotes(text):
+        return parse_tencent_quotes(text)
+
+    results = await asyncio.gather(*[one(chunk) for chunk in chunks], return_exceptions=True)
+    found: dict[str, dict] = {}
+    for result in results:
+        if isinstance(result, Exception):
+            continue
+        for quote in result:
             found[quote["code"]] = quote
     for row in rows:
         quote = found.get(row["code"])
@@ -1379,7 +1424,9 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
             "source": "新浪行情 + 腾讯行情" if scope != "codes" else "腾讯行情",
         }
 
-    return await hub.store.fetch(key, ttl, factory, stale=600)
+    if scope == "board" and node:
+        hub.warm_node = node
+    return await hub.store.fetch(key, ttl, factory, stale=600, prefer_stale=True)
 
 
 async def get_stock_detail(hub: Hub, code: str, industry_pct: float | None, leader: bool | None, industry_name: str | None) -> tuple[dict, bool]:
@@ -1518,7 +1565,7 @@ async def get_limits(hub: Hub) -> tuple[dict, bool]:
             "note": "分类是涨停池里的申万二级简称。能唯一对上申万2021二级全称的已补全，对上多家的保留原文。",
         }
 
-    return await hub.store.fetch("limits-view", ttl_for("heavy", info), factory, stale=900)
+    return await hub.store.fetch("limits-view", ttl_for("heavy", info), factory, stale=900, prefer_stale=True)
 
 
 async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:
@@ -1988,7 +2035,48 @@ async def get_unusual(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
         }
 
     ttl = 3 if info["active"] else ttl_for("heavy", info)
-    return await hub.store.fetch(cache_key, ttl, factory, stale=300)
+    return await hub.store.fetch(cache_key, ttl, factory, stale=300, prefer_stale=True)
+
+
+async def warm_loop(hub: Hub) -> None:
+    """后台预热常用接口，减少首屏和切板块的冷启动。"""
+    await asyncio.sleep(0.4)
+    while not hub._warm_stop.is_set():
+        info = session_info()
+        try:
+            await asyncio.gather(
+                get_indices(hub),
+                get_breadth(hub),
+                get_boards(hub, "industry"),
+                get_limits(hub),
+                return_exceptions=True,
+            )
+            node = hub.warm_node
+            if not node:
+                try:
+                    boards, _stale = await get_boards(hub, "industry")
+                    items = boards.get("items") or []
+                    if items:
+                        node = items[0].get("id")
+                except UpstreamError:
+                    node = None
+            if node:
+                try:
+                    await get_stock_list(hub, node=node, codes=None, scope="board")
+                except UpstreamError:
+                    pass
+            try:
+                await get_hot(hub, node)
+            except UpstreamError:
+                pass
+        except Exception:
+            pass
+        delay = 10 if info["active"] else 90
+        try:
+            await asyncio.wait_for(hub._warm_stop.wait(), timeout=delay)
+            break
+        except asyncio.TimeoutError:
+            continue
 
 
 HOT_LIMIT = 15
@@ -2146,22 +2234,22 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
 
     async def factory():
         errors: list[str] = []
+        loaders = (
+            (_hot_eastmoney, "东财人气", "eastmoney"),
+            (_hot_guba, "股吧热股", "guba"),
+            (_hot_ths, "同花顺热榜", "ths"),
+        )
+        gathered = await asyncio.gather(*[loader(hub) for loader, _label, _id in loaders], return_exceptions=True)
         columns_raw: list[dict] = []
-        for loader, label in (
-            (_hot_eastmoney, "东财人气"),
-            (_hot_guba, "股吧热股"),
-            (_hot_ths, "同花顺热榜"),
-        ):
-            try:
-                columns_raw.append(await loader(hub))
-            except UpstreamError as exc:
-                errors.append(f"{label}：{exc}")
-                columns_raw.append({
-                    "id": {"东财人气": "eastmoney", "股吧热股": "guba", "同花顺热榜": "ths"}.get(label, label),
-                    "name": label,
-                    "note": str(exc),
-                    "items": [],
-                })
+        for (_loader, label, column_id), result in zip(loaders, gathered):
+            if isinstance(result, UpstreamError):
+                errors.append(f"{label}：{result}")
+                columns_raw.append({"id": column_id, "name": label, "note": str(result), "items": []})
+            elif isinstance(result, Exception):
+                errors.append(f"{label}：上游暂时没有返回")
+                columns_raw.append({"id": column_id, "name": label, "note": "上游暂时没有返回", "items": []})
+            else:
+                columns_raw.append(result)
 
         codes: list[str] = []
         seen: set[str] = set()
@@ -2189,7 +2277,6 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
                 "items": [_hot_public_item(item, scored_map.get(item["code"])) for item in (column.get("items") or [])],
             })
 
-        # 合并对照表：谁上了哪家榜 + 适配度
         ranks = {column["id"]: {item["code"]: item["rank"] for item in column["items"]} for column in columns}
         merged = []
         for code in codes:
@@ -2219,9 +2306,8 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
             "node": preferred or None,
         }
 
-    # 换源后换缓存键，避免旧新浪列残留
     ttl = 30 if info["active"] else ttl_for("heavy", info)
-    return await hub.store.fetch(f"{cache_key}:v2", ttl, factory, stale=300)
+    return await hub.store.fetch(f"{cache_key}:v3", ttl, factory, stale=300, prefer_stale=True)
 
 
 async def _catalog(hub: Hub) -> list[dict]:

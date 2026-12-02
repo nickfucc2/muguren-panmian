@@ -39,9 +39,11 @@ from app.score import spec_payload
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.hub = Hub()
+    hub = Hub()
+    app.state.hub = hub
+    hub.start_warmer()
     yield
-    await app.state.hub.aclose()
+    await hub.aclose()
 
 
 app = FastAPI(title="胜赢工作台", lifespan=lifespan)

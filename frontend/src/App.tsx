@@ -254,7 +254,8 @@ export default function App() {
     }
     let dead = false
     let timer = 0
-    if (switched) setStockData(null)
+    // 切板块时保留上一份表，避免白屏；新数据到达后替换。
+    if (switched) setStockLoading(true)
     const run = async () => {
       if (document.hidden) {
         timer = window.setTimeout(run, 1500)
@@ -316,7 +317,8 @@ export default function App() {
       (mode === "watch" && stockData.scope === "codes")
     ),
   )
-  const visibleStocks = listMatches ? stockData : null
+  const visibleStocks = listMatches ? stockData : stockLoading && stockData ? stockData : null
+  const stocksPending = Boolean(stockLoading && stockData && !listMatches)
 
   useEffect(() => {
     if (visibleStocks?.scope === "board" && visibleStocks.node && visibleStocks.summary) {
@@ -483,7 +485,13 @@ export default function App() {
           error={errors.stocks}
           loading={stockLoading}
           stale={stale}
-          boardName={mode === "market" ? visibleStocks?.name || "全市场" : selection?.name || visibleStocks?.name || ""}
+          boardName={
+            mode === "market"
+              ? visibleStocks?.name || "全市场"
+              : stocksPending
+                ? `${selection?.name || "板块"}（加载中）`
+                : selection?.name || visibleStocks?.name || ""
+          }
           stars={stars}
           marketNode={marketNode}
           onMarket={(node) => {

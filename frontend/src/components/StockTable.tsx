@@ -137,6 +137,11 @@ export function StockTable({
   const summary = list?.summary
   return (
     <section className="flex min-h-0 flex-1 flex-col rounded-md border border-line bg-panel">
+      {loading && (
+        <div className="border-b border-line bg-ink/40 px-2 py-1 text-[11px] text-muted">
+          {list ? "正在刷新成分…" : "个股加载中…"}
+        </div>
+      )}
       <header className="flex flex-wrap items-center gap-1.5 border-b border-line px-2 py-1">
         <div className="flex rounded-md bg-ink p-0.5 text-[12px]">
           {([
