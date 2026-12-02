@@ -312,7 +312,8 @@ async def fetch_klines(
     if cache_path.exists():
         try:
             cached = json.loads(cache_path.read_text())
-            if isinstance(cached, list) and len(cached) >= min(days, 20):
+            # 缓存条数必须盖住本次请求，否则继续拉长历史
+            if isinstance(cached, list) and len(cached) >= days:
                 return cached[-days:]
         except json.JSONDecodeError:
             pass

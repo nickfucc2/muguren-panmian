@@ -1,14 +1,14 @@
 {
   "meta": {
-    "generated_at": "2026-12-02T02:40:40+00:00",
+    "generated_at": "2026-12-02T02:52:05+00:00",
     "score_version": "sy-adapt-1",
     "variant": "strategy-watch-hist",
-    "days_requested": 120,
+    "days_requested": 250,
     "per_board": 40,
-    "n_stocks": 394,
+    "n_stocks": 365,
     "n_boards": 10,
-    "fetch_errors": 5,
-    "elapsed_sec": 19.3,
+    "fetch_errors": 34,
+    "elapsed_sec": 100.2,
     "march_source": "THS 883957 close_statuses",
     "limit_source": "daily-bar approximation"
   },
@@ -21,157 +21,237 @@
       "ladder_rule": "板块内至少两个不同连板高度（日线近似）"
     },
     "coverage": {
-      "n_rows": 39401,
-      "n_days": 120,
-      "n_march_days": 29,
-      "n_days_with_picks": 1,
-      "avg_picks_on_active_days": 1.0,
-      "march_board_score80_n": 112,
+      "n_rows": 90861,
+      "n_days": 250,
+      "n_march_days": 67,
+      "n_days_with_picks": 7,
+      "avg_picks_on_active_days": 1.29,
+      "march_board_score80_n": 200,
       "march_board_score80_pct_median": 10.02,
-      "march_board_score80_in_5_7": 1
+      "march_board_score80_in_5_7": 9
     },
     "ablation": [
       {
         "label": "全样本",
-        "n": 39401,
-        "n_days": 120,
-        "up_hit_rate": 0.4631,
-        "avg_ret_pct": 0.0056,
-        "median_ret_pct": -0.2336,
-        "avg_equal_weight_day_ret_pct": -0.0145,
-        "day_hit_rate": 0.5167
+        "n": 90861,
+        "n_days": 250,
+        "up_hit_rate": 0.4733,
+        "avg_ret_pct": 0.0867,
+        "median_ret_pct": -0.1467,
+        "avg_equal_weight_day_ret_pct": 0.087,
+        "day_hit_rate": 0.548
       },
       {
         "label": "仅进军日个股",
-        "n": 10149,
-        "n_days": 29,
-        "up_hit_rate": 0.4597,
-        "avg_ret_pct": 0.2541,
-        "median_ret_pct": -0.2303,
-        "avg_equal_weight_day_ret_pct": 0.0893,
-        "day_hit_rate": 0.4483
+        "n": 24345,
+        "n_days": 67,
+        "up_hit_rate": 0.4555,
+        "avg_ret_pct": 0.1589,
+        "median_ret_pct": -0.2424,
+        "avg_equal_weight_day_ret_pct": 0.1583,
+        "day_hit_rate": 0.5075
       },
       {
         "label": "仅板块涨停多+梯队",
-        "n": 2417,
-        "n_days": 34,
-        "up_hit_rate": 0.5449,
-        "avg_ret_pct": 1.171,
-        "median_ret_pct": 0.4519,
-        "avg_equal_weight_day_ret_pct": 0.4119,
-        "day_hit_rate": 0.5882
+        "n": 4011,
+        "n_days": 74,
+        "up_hit_rate": 0.5338,
+        "avg_ret_pct": 0.7221,
+        "median_ret_pct": 0.3639,
+        "avg_equal_weight_day_ret_pct": 0.4383,
+        "day_hit_rate": 0.6216
       },
       {
         "label": "仅适配度≥80",
-        "n": 2773,
-        "n_days": 120,
-        "up_hit_rate": 0.5092,
-        "avg_ret_pct": 0.6532,
-        "median_ret_pct": 0.1002,
-        "avg_equal_weight_day_ret_pct": 0.3699,
-        "day_hit_rate": 0.5417
+        "n": 6359,
+        "n_days": 250,
+        "up_hit_rate": 0.5007,
+        "avg_ret_pct": 0.5782,
+        "median_ret_pct": 0.0179,
+        "avg_equal_weight_day_ret_pct": 0.5526,
+        "day_hit_rate": 0.584
       },
       {
         "label": "仅涨幅5%~7%",
-        "n": 1526,
-        "n_days": 118,
-        "up_hit_rate": 0.4325,
-        "avg_ret_pct": -0.3065,
-        "median_ret_pct": -0.5574,
-        "avg_equal_weight_day_ret_pct": -0.183,
-        "day_hit_rate": 0.4492
+        "n": 3411,
+        "n_days": 249,
+        "up_hit_rate": 0.45,
+        "avg_ret_pct": 0.0043,
+        "median_ret_pct": -0.4386,
+        "avg_equal_weight_day_ret_pct": 0.2513,
+        "day_hit_rate": 0.5181
       },
       {
         "label": "≥80 且 5%~7%",
-        "n": 527,
-        "n_days": 116,
-        "up_hit_rate": 0.4099,
-        "avg_ret_pct": -0.558,
-        "median_ret_pct": -0.9541,
-        "avg_equal_weight_day_ret_pct": -0.0895,
-        "day_hit_rate": 0.4224
+        "n": 1304,
+        "n_days": 246,
+        "up_hit_rate": 0.441,
+        "avg_ret_pct": -0.0873,
+        "median_ret_pct": -0.5645,
+        "avg_equal_weight_day_ret_pct": 0.2004,
+        "day_hit_rate": 0.4715
       },
       {
         "label": "进军 + ≥80 + 5%~7%",
-        "n": 143,
-        "n_days": 29,
-        "up_hit_rate": 0.4266,
-        "avg_ret_pct": -0.0281,
-        "median_ret_pct": -0.4272,
-        "avg_equal_weight_day_ret_pct": 0.2466,
-        "day_hit_rate": 0.4483
+        "n": 377,
+        "n_days": 67,
+        "up_hit_rate": 0.4615,
+        "avg_ret_pct": 0.2889,
+        "median_ret_pct": -0.3032,
+        "avg_equal_weight_day_ret_pct": 0.4051,
+        "day_hit_rate": 0.4925
       },
       {
         "label": "完整策略",
-        "n": 1,
-        "n_days": 1,
-        "up_hit_rate": 0.0,
-        "avg_ret_pct": -4.5008,
-        "median_ret_pct": -4.5008,
-        "avg_equal_weight_day_ret_pct": -4.5008,
-        "day_hit_rate": 0.0
+        "n": 9,
+        "n_days": 7,
+        "up_hit_rate": 0.6667,
+        "avg_ret_pct": 2.2121,
+        "median_ret_pct": 2.0992,
+        "avg_equal_weight_day_ret_pct": 1.3445,
+        "day_hit_rate": 0.5714
       }
     ],
     "sensitivity": [
       {
         "label": "进军+板块合格+≥80",
-        "n": 112,
-        "n_days": 12,
-        "up_hit_rate": 0.5714,
-        "avg_ret_pct": 1.6973,
-        "median_ret_pct": 0.9313,
-        "avg_equal_weight_day_ret_pct": 1.7589,
-        "day_hit_rate": 0.75
+        "n": 200,
+        "n_days": 27,
+        "up_hit_rate": 0.635,
+        "avg_ret_pct": 2.1486,
+        "median_ret_pct": 2.0214,
+        "avg_equal_weight_day_ret_pct": 2.2825,
+        "day_hit_rate": 0.7407
       },
       {
         "label": "进军+板块合格+≥80+涨幅3%~8%",
-        "n": 8,
-        "n_days": 7,
-        "up_hit_rate": 0.5,
-        "avg_ret_pct": 2.1028,
-        "median_ret_pct": 3.6711,
-        "avg_equal_weight_day_ret_pct": 1.277,
-        "day_hit_rate": 0.4286
+        "n": 21,
+        "n_days": 15,
+        "up_hit_rate": 0.7143,
+        "avg_ret_pct": 2.2685,
+        "median_ret_pct": 2.0723,
+        "avg_equal_weight_day_ret_pct": 2.0847,
+        "day_hit_rate": 0.6
       },
       {
         "label": "进军+板块合格+≥80+涨幅5%~9.5%",
-        "n": 13,
-        "n_days": 9,
-        "up_hit_rate": 0.2308,
-        "avg_ret_pct": -1.1419,
-        "median_ret_pct": -1.753,
-        "avg_equal_weight_day_ret_pct": -0.9,
-        "day_hit_rate": 0.2222
+        "n": 33,
+        "n_days": 18,
+        "up_hit_rate": 0.5455,
+        "avg_ret_pct": 0.8115,
+        "median_ret_pct": 0.5046,
+        "avg_equal_weight_day_ret_pct": 1.0455,
+        "day_hit_rate": 0.5556
       },
       {
         "label": "进军+板块合格+涨幅5%~7%",
-        "n": 109,
-        "n_days": 11,
-        "up_hit_rate": 0.5138,
-        "avg_ret_pct": 0.7386,
-        "median_ret_pct": 0.0832,
-        "avg_equal_weight_day_ret_pct": 0.229,
-        "day_hit_rate": 0.5455
+        "n": 183,
+        "n_days": 26,
+        "up_hit_rate": 0.5191,
+        "avg_ret_pct": 0.9186,
+        "median_ret_pct": 0.1879,
+        "avg_equal_weight_day_ret_pct": 0.6152,
+        "day_hit_rate": 0.5769
       },
       {
         "label": "进军+板块合格",
-        "n": 905,
-        "n_days": 12,
-        "up_hit_rate": 0.5072,
-        "avg_ret_pct": 0.6688,
-        "median_ret_pct": 0.0603,
-        "avg_equal_weight_day_ret_pct": 0.4826,
-        "day_hit_rate": 0.75
+        "n": 1526,
+        "n_days": 27,
+        "up_hit_rate": 0.5485,
+        "avg_ret_pct": 0.9419,
+        "median_ret_pct": 0.4562,
+        "avg_equal_weight_day_ret_pct": 0.8047,
+        "day_hit_rate": 0.7407
       }
     ],
-    "strategy_vs_all_hit_lift": -0.4631,
+    "strategy_vs_all_hit_lift": 0.1934,
     "selected_examples": [
+      {
+        "date": "2025-12-19",
+        "code": "300806",
+        "name": "斯迪克",
+        "board_name": "基础化工",
+        "score": 80.2,
+        "pct": 5.03,
+        "ret_1d_pct": 5.387,
+        "board_zt": 3
+      },
+      {
+        "date": "2026-01-19",
+        "code": "003021",
+        "name": "兆威机电",
+        "board_name": "电力设备",
+        "score": 80.1,
+        "pct": 5.7,
+        "ret_1d_pct": -2.155,
+        "board_zt": 3
+      },
+      {
+        "date": "2026-04-30",
+        "code": "002466",
+        "name": "天齐锂业",
+        "board_name": "有色金属",
+        "score": 84.9,
+        "pct": 5.97,
+        "ret_1d_pct": 2.099,
+        "board_zt": 5
+      },
+      {
+        "date": "2026-04-30",
+        "code": "688102",
+        "name": "斯瑞新材",
+        "board_name": "有色金属",
+        "score": 89.5,
+        "pct": 6.76,
+        "ret_1d_pct": 1.558,
+        "board_zt": 5
+      },
+      {
+        "date": "2026-05-08",
+        "code": "600522",
+        "name": "中天科技",
+        "board_name": "通信",
+        "score": 80.0,
+        "pct": 6.61,
+        "ret_1d_pct": 7.283,
+        "board_zt": 3
+      },
+      {
+        "date": "2026-05-08",
+        "code": "002396",
+        "name": "星网锐捷",
+        "board_name": "通信",
+        "score": 81.7,
+        "pct": 5.9,
+        "ret_1d_pct": 10.054,
+        "board_zt": 3
+      },
+      {
+        "date": "2026-05-11",
+        "code": "688205",
+        "name": "德科立",
+        "board_name": "通信",
+        "score": 82.3,
+        "pct": 6.99,
+        "ret_1d_pct": 8.818,
+        "board_zt": 3
+      },
+      {
+        "date": "2026-07-01",
+        "code": "603067",
+        "name": "振华股份",
+        "board_name": "基础化工",
+        "score": 87.8,
+        "pct": 6.96,
+        "ret_1d_pct": -8.634,
+        "board_zt": 4
+      },
       {
         "date": "2026-11-30",
         "code": "605179",
         "name": "一鸣食品",
         "board_name": "食品饮料",
-        "score": 80.3,
+        "score": 80.8,
         "pct": 6.21,
         "ret_1d_pct": -4.501,
         "board_zt": 3
