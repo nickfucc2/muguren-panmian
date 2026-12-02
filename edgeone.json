@@ -1,17 +1,9 @@
 {
-  "name": "muguren-panmian",
   "installCommand": "npm --prefix frontend ci",
-  "buildCommand": "node scripts/sync-cloud-functions.mjs && npm --prefix frontend run build",
+  "buildCommand": "node scripts/sync-cloud-functions.mjs && npm --prefix frontend run build && test -f frontend/dist/index.html",
   "outputDirectory": "frontend/dist",
   "nodeVersion": "22.11.0",
-  "rewrites": [
-    {
-      "source": "/*",
-      "destination": "/index.html"
-    }
-  ],
   "cloudFunctions": {
-    "mainlandRegions": ["ap-guangzhou"],
     "python": {
       "maxDuration": 120
     }

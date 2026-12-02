@@ -65,7 +65,14 @@ npx edgeone login
 npx edgeone makers deploy . -n muguren-panmian --site china
 ```
 
-注意：函数是按请求起来的，没有常驻预热；冷启动时首次拉行情可能偏慢，偶发超时。适合先试国内访问，正式长期仍建议轻量云 Docker。
+控制台「项目设置 → 构建部署配置」请核对（应与 `edgeone.json` 一致）：
+
+- 安装命令：`npm --prefix frontend ci`
+- 构建命令：`node scripts/sync-cloud-functions.mjs && npm --prefix frontend run build && test -f frontend/dist/index.html`
+- 输出目录：`frontend/dist`
+- Node.js：`22.11.0`
+
+注意：函数是按请求起来的，没有常驻预热；冷启动时首次拉行情可能偏慢，偶发超时。适合先试国内访问，正式长期仍建议轻量云 Docker。若构建仍失败，把「构建」日志往上翻完整贴出来（真正报错通常在最后的 `Build error` 上面）。
 
 ## 页面上有什么
 
