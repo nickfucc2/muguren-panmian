@@ -1,0 +1,9 @@
+{
+  "items": [
+    {"symbol": "NDX", "name": "纳指", "price": 24800.05, "pct": 1.31, "change": 320.84, "quote_time": null, "quote_date": null},
+    {"symbol": "DJIA", "name": "道指", "price": 50935.33, "pct": 0.22, "change": 111.6, "quote_time": null, "quote_date": null},
+    {"symbol": "HSI", "name": "恒生指数", "price": 22643.69, "pct": -0.69, "change": -157.2, "quote_time": null, "quote_date": null},
+    {"symbol": "N225", "name": "日经225", "price": 60632.73, "pct": 0.46, "change": 276.88, "quote_time": null, "quote_date": null}
+  ],
+  "source": "东方财富"
+}

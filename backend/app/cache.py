@@ -21,6 +21,15 @@ class Store:
         self._fail_error: dict[str, UpstreamError] = {}
         self._lock = asyncio.Lock()
 
+    def seed_stale(self, key: str, value: object, *, stale: float) -> None:
+        """在内存里种一份可过期使用的旧照，供 fail_cooldown / prefer_stale 直接返回。"""
+        now = time.monotonic()
+        item = self._data.get(key)
+        if item and item[2] > now:
+            return
+        # fresh_until 设为已过期，只保留 stale 窗口。
+        self._data[key] = (value, now - 1, now + stale)
+
     async def fetch(
         self,
         key: str,

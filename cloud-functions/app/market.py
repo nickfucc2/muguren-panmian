@@ -85,15 +85,17 @@ THS_CONCEPT_SOURCE = "同花顺概念"
 THS_CONCEPT_NOTE = "同花顺概念指数涨幅"
 CACHE_DIR = Path(os.environ.get("MUGUREN_CACHE_DIR", "/tmp/muguren-cache"))
 GLOBAL_SNAP_PATH = CACHE_DIR / "global.json"
+GLOBAL_SEED_PATH = Path(__file__).resolve().parent / "data" / "global_seed.json"
 
 
 def _read_global_snap() -> dict | None:
-    try:
-        payload = json.loads(GLOBAL_SNAP_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if isinstance(payload, dict) and payload.get("items"):
-        return payload
+    for path in (GLOBAL_SNAP_PATH, GLOBAL_SEED_PATH):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(payload, dict) and payload.get("items"):
+            return payload
     return None
 
 
@@ -337,8 +339,18 @@ GLOBAL_SECIDS = (
 )
 
 
+def _label_global_snap(snap: dict) -> dict:
+    source = str(snap.get("source") or "东方财富").replace(" · 旧照", "")
+    return {**snap, "source": f"{source} · 旧照"}
+
+
 async def get_global(hub: Hub) -> tuple[dict, bool]:
     info = session_info()
+    stale_window = 172800
+    disk = _read_global_snap()
+    if disk and disk.get("items"):
+        # 让 fail_cooldown 也能直接吐磁盘旧照，不必再打上游。
+        hub.store.seed_stale("global", _label_global_snap(disk), stale=stale_window)
 
     async def factory():
         try:
@@ -351,7 +363,7 @@ async def get_global(hub: Hub) -> tuple[dict, bool]:
                     "secids": ",".join(item[0] for item in GLOBAL_SECIDS),
                 },
                 "东方财富外围指数",
-                6,
+                8,
             )
             diff = ((payload.get("data") or {}).get("diff")) or []
             by_code = {item.get("f12"): item for item in diff if isinstance(item, dict)}
@@ -378,19 +390,24 @@ async def get_global(hub: Hub) -> tuple[dict, bool]:
         except UpstreamError:
             snap = _read_global_snap()
             if snap and snap.get("items"):
-                source = str(snap.get("source") or "东方财富").replace(" · 旧照", "")
-                return {**snap, "source": f"{source} · 旧照"}
+                return _label_global_snap(snap)
             raise
 
     # 外围多为隔夜价，失败时优先吐旧照，避免顶栏反复 502。
-    return await hub.store.fetch(
-        "global",
-        ttl_for("heavy", info),
-        factory,
-        stale=172800,
-        prefer_stale=True,
-        fail_cooldown=30,
-    )
+    try:
+        return await hub.store.fetch(
+            "global",
+            ttl_for("heavy", info),
+            factory,
+            stale=stale_window,
+            prefer_stale=True,
+            fail_cooldown=30,
+        )
+    except UpstreamError:
+        snap = _read_global_snap()
+        if snap and snap.get("items"):
+            return _label_global_snap(snap), True
+        raise
 
 
 async def _pool_date(hub: Hub) -> str:
