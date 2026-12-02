@@ -498,7 +498,7 @@ export default function App() {
         />
         <RhythmBar session={session} />
         <div
-          className={`mt-1 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-9.75rem)] ${
+          className={`mt-1 grid grid-cols-1 gap-1.5 xl:h-[calc(100vh-8.25rem)] ${
             hotWide
               ? "xl:grid-cols-[minmax(560px,1.15fr)_minmax(0,1fr)]"
               : "xl:grid-cols-[minmax(400px,0.82fr)_minmax(0,1.28fr)]"

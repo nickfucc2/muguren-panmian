@@ -1,6 +1,14 @@
-export function Sparkline({ points, up }: { points: number[]; up: boolean }) {
+export function Sparkline({
+  points,
+  up,
+  className = "h-6 w-full",
+}: {
+  points: number[]
+  up: boolean
+  className?: string
+}) {
   if (points.length < 2) {
-    return <div className="h-6 text-[10px] leading-6 text-muted">暂无分时</div>
+    return <div className={className} aria-hidden="true" />
   }
   const min = Math.min(...points)
   const max = Math.max(...points)
@@ -13,7 +21,7 @@ export function Sparkline({ points, up }: { points: number[]; up: boolean }) {
     })
     .join(" ")
   return (
-    <svg viewBox="0 0 100 32" className="h-6 w-full" preserveAspectRatio="none" aria-hidden="true">
+    <svg viewBox="0 0 100 32" className={className} preserveAspectRatio="none" aria-hidden="true">
       <polyline
         fill="none"
         stroke={up ? "#ef4d4d" : "#1fa971"}
