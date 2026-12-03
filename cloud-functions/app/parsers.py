@@ -934,16 +934,21 @@ def ladder_for_members(rows: list[dict], codes: set[str]) -> list[dict]:
 
 
 def ladder_groups(rows: list[dict]) -> list[dict]:
-    buckets: dict[str, list] = {"4": [], "3": [], "2": [], "1": []}
-    labels = {"4": "4连板及以上", "3": "3连板", "2": "2连板", "1": "首板"}
+    """按实际连板高度分档：首板 / 2连板 / 3连板 / 4连板 / 5连板…（不再把 4 板及以上揉成一桶）。"""
+    buckets: dict[int, list] = {}
     for row in rows:
-        boards = row.get("boards") or 1
-        key = "4" if boards >= 4 else str(boards if boards in {1, 2, 3} else 1)
-        buckets[key].append(row)
+        try:
+            boards = int(row.get("boards") or 1)
+        except (TypeError, ValueError):
+            boards = 1
+        if boards < 1:
+            boards = 1
+        buckets.setdefault(boards, []).append(row)
     groups = []
-    for key in ("4", "3", "2", "1"):
-        stocks = sorted(buckets[key], key=lambda item: item.get("first_time") or "99:99:99")
+    for height in sorted(buckets.keys(), reverse=True):
+        stocks = sorted(buckets[height], key=lambda item: item.get("first_time") or "99:99:99")
         if not stocks:
             continue
-        groups.append({"key": key, "label": labels[key], "count": len(stocks), "stocks": stocks})
+        label = "首板" if height == 1 else f"{height}连板"
+        groups.append({"key": str(height), "label": label, "count": len(stocks), "stocks": stocks})
     return groups
