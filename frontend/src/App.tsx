@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { api } from "./api"
+import { api, EO_AUTH_LOST_EVENT } from "./api"
 import { BoardTable } from "./components/BoardTable"
 import { IndexStrip } from "./components/IndexStrip"
 import { RhythmBar } from "./components/RhythmBar"
@@ -47,6 +47,7 @@ export default function App() {
     level2Parent: Board | null
   } | null>(null)
   const [strategyCount, setStrategyCount] = useState(0)
+  const [previewAuthLost, setPreviewAuthLost] = useState(false)
   const globalsRef = useRef<GlobalQuote[]>([])
   globalsRef.current = globals
   const stockDataRef = useRef<StockList | null>(null)
@@ -78,6 +79,12 @@ export default function App() {
   useEffect(() => {
     saveWatchlist(stars)
   }, [stars])
+
+  useEffect(() => {
+    const onLost = () => setPreviewAuthLost(true)
+    window.addEventListener(EO_AUTH_LOST_EVENT, onLost)
+    return () => window.removeEventListener(EO_AUTH_LOST_EVENT, onLost)
+  }, [])
 
   useEffect(() => {
     let dead = false
@@ -436,6 +443,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
+      {previewAuthLost && (
+        <div className="border-b border-up/50 bg-up/15 px-3 py-2 text-[13px] text-up">
+          预览链接鉴权失效（401）。请回 EdgeOne 控制台点「预览」，用带 <span className="num">eo_token</span>{" "}
+          的完整新链接打开（约 3 小时有效）。
+        </div>
+      )}
       <TopBar
         session={session}
         quoteTime={indices?.quote_time || null}
