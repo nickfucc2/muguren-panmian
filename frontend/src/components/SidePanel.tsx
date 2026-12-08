@@ -1,54 +1,82 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
-import type { BoardLadder, Flow, Hot, HotItem, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
+import type { BoardLadder, Flow, Hot, HotColumn, HotItem, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
 import { ScoreMark } from "./ScoreMark"
 
 const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "热榜"] as const
 type Tab = (typeof TABS)[number]
 
-function HotColumnList({
-  title,
-  note,
-  items,
+function HotRankRow({
+  item,
+  placeholder,
   onOpen,
 }: {
-  title: string
-  note: string
-  items: HotItem[]
+  item?: HotItem
+  placeholder?: "empty" | "none"
   onOpen: (code: string, name: string) => void
 }) {
+  const name = item ? item.name : placeholder === "none" ? "暂无" : "占位"
+  const nameClass = item ? "text-paper" : placeholder === "none" ? "text-muted" : "text-transparent"
+  const body = (
+    <>
+      <span className={`num w-5 shrink-0 pt-0.5 text-right text-[11px] ${item ? "text-muted" : "text-transparent"}`}>
+        {item ? item.rank ?? "—" : "0"}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className={`block truncate text-[12px] ${nameClass}`}>{name}</span>
+        <span className={`num block text-[11px] ${item ? toneClass(item.pct) : "text-transparent"}`}>{item ? pct(item.pct) : "0"}</span>
+        <span className={`mt-0.5 line-clamp-2 min-h-8 break-words text-[10px] leading-4 ${item?.hint ? "text-muted" : "text-transparent"}`}>
+          {item?.hint || "占位"}
+        </span>
+      </span>
+      <span className="shrink-0 pt-0.5">
+        {item ? <ScoreMark adapt={item.adapt} /> : <span className="text-transparent">—</span>}
+      </span>
+    </>
+  )
+  const className = "flex w-full min-w-0 items-start gap-1 border-b border-b-line/50 px-2 py-1.5 text-left"
+  if (!item) return <div className={className} aria-hidden={placeholder !== "none"}>{body}</div>
   return (
-    <div className="min-w-0 flex-1">
-      <div className="sticky top-0 z-10 border-b border-line bg-panel px-2 py-1.5">
-        <div className="text-[12px] text-gold">{title}</div>
-        <p className="text-[10px] leading-4 text-muted">{note}</p>
-      </div>
-      {items.length === 0 ? (
-        <p className="px-2 py-3 text-[12px] text-muted">暂无</p>
-      ) : (
-        <ul>
-          {items.map((item) => (
-            <li key={`${title}-${item.code}`}>
-              <button
-                type="button"
-                className="flex w-full items-start gap-1 border-b border-line/50 px-2 py-1.5 text-left hover:bg-panel-2"
-                onClick={() => onOpen(item.code, item.name)}
-              >
-                <span className="num w-4 shrink-0 pt-0.5 text-[11px] text-muted">{item.rank ?? "—"}</span>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12px] text-paper">{item.name}</span>
-                  <span className={`num text-[11px] ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
-                  {item.hint && <span className="mt-0.5 block text-[10px] leading-4 text-muted line-clamp-2">{item.hint}</span>}
-                </span>
-                <span className="shrink-0 pt-0.5">
-                  <ScoreMark adapt={item.adapt} />
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+    <button type="button" className={`${className} hover:bg-panel-2`} onClick={() => onOpen(item.code, item.name)}>
+      {body}
+    </button>
+  )
+}
+
+function HotColumnBoard({
+  columns,
+  onOpen,
+}: {
+  columns: HotColumn[]
+  onOpen: (code: string, name: string) => void
+}) {
+  // 每列单独排，表头才能在滚动时吸顶。行高按两行旁注留空，短榜用空行补齐，名次和分隔线才能对齐。
+  const rowCount = Math.max(1, ...columns.map((column) => column.items.length))
+  return (
+    <div
+      className="grid w-full min-w-0"
+      style={{ gridTemplateColumns: `repeat(${Math.max(columns.length, 1)}, minmax(0, 1fr))` }}
+    >
+      {columns.map((column, index) => (
+        <div key={column.id} className={`min-w-0 ${index > 0 ? "border-l border-l-line" : ""}`}>
+          <div className="sticky top-0 z-10 border-b border-b-line bg-panel px-2 py-1.5">
+            <div className="truncate text-[12px] text-gold">{column.name}</div>
+            <p className="line-clamp-2 min-h-8 break-words text-[10px] leading-4 text-muted">{column.note || "\u00a0"}</p>
+          </div>
+          {Array.from({ length: rowCount }, (_, row) => {
+            const item = column.items[row]
+            return (
+              <HotRankRow
+                key={item ? `${column.id}-${item.code}` : `${column.id}-gap-${row}`}
+                item={item}
+                placeholder={column.items.length === 0 && row === 0 ? "none" : "empty"}
+                onOpen={onOpen}
+              />
+            )
+          })}
+        </div>
+      ))}
     </div>
   )
 }
@@ -588,21 +616,18 @@ export function SidePanel({
               <p key={err} className="px-3 text-[11px] text-muted">{err}</p>
             ))}
             {hotView === "columns" && (
-              <div className="flex min-w-0 divide-x divide-line overflow-x-auto">
-                {(hot?.columns || [
-                  { id: "eastmoney", name: "东财人气", note: "", items: [] },
-                  { id: "guba", name: "股吧热股", note: "", items: [] },
-                  { id: "ths", name: "同花顺热榜", note: "", items: [] },
-                ]).map((column) => (
-                  <HotColumnList
-                    key={column.id}
-                    title={column.name}
-                    note={column.note}
-                    items={column.items}
-                    onOpen={onOpen}
-                  />
-                ))}
-              </div>
+              <HotColumnBoard
+                columns={
+                  hot?.columns?.length
+                    ? hot.columns
+                    : [
+                        { id: "eastmoney", name: "东财人气", note: "", items: [] },
+                        { id: "guba", name: "股吧热股", note: "", items: [] },
+                        { id: "ths", name: "同花顺热榜", note: "", items: [] },
+                      ]
+                }
+                onOpen={onOpen}
+              />
             )}
             {hotView === "merged" && (
               <div className="px-1 pb-2">
