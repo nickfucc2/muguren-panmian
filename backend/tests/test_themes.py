@@ -1,7 +1,7 @@
 import asyncio
 import time
 
-from app.market import Hub, attach_stock_themes, stock_public
+from app.market import Hub, attach_stock_themes, stock_public, theme_board_context
 
 
 def test_stock_public_keeps_level3_and_adds_theme():
@@ -10,20 +10,18 @@ def test_stock_public_keeps_level3_and_adds_theme():
         "name": "贵州茅台",
         "industry_name": "白酒",
         "industry_id": "sw3_850101",
-        "theme_id": "ths_306750",
-        "theme_name": "超级品牌",
-        "theme_pct": 4.5,
-        "theme_others": [{"name": "白酒概念", "pct": 1.2}],
+        "theme_tags": [
+            {"id": "ths_301496", "name": "白酒概念", "pct": 1.2, "role": "relevant"},
+            {"id": "ths_306750", "name": "超级品牌", "pct": 4.5, "role": "hot"},
+        ],
+        "theme_others": [{"name": "国企改革", "pct": None}],
     })
     assert row["industry_name"] == "白酒"
     assert row["industry_id"] == "sw3_850101"
-    assert row["theme_name"] == "超级品牌"
-    assert row["theme_id"] == "ths_306750"
-    assert row["theme_pct"] == 4.5
-    assert row["theme_others"][0]["name"] == "白酒概念"
+    assert [tag["role"] for tag in row["theme_tags"]] == ["relevant", "hot"]
+    assert row["theme_others"][0]["name"] == "国企改革"
     empty = stock_public({"code": "000001", "industry_name": "银行"})
-    assert empty["theme_name"] == ""
-    assert empty["theme_id"] == ""
+    assert empty["theme_tags"] == []
     assert empty["theme_others"] == []
     assert empty["industry_name"] == "银行"
 
@@ -54,14 +52,48 @@ def test_attach_stock_themes_picks_highest_concept_without_touching_industry():
         ]
         try:
             await attach_stock_themes(hub, rows)
+            assert [(tag["role"], tag["name"]) for tag in rows[0]["theme_tags"]] == [("hot", "超级品牌")]
+            assert rows[0]["industry_name"] == "白酒"
+            assert rows[0]["industry_id"] == "sw3_850101"
+            assert rows[1]["theme_tags"] == []
+            assert rows[1]["industry_name"] == "银行"
+
+            await attach_stock_themes(
+                hub,
+                rows,
+                scope="board",
+                node="ths_301496",
+                board_name="白酒概念",
+            )
+            assert [(tag["role"], tag["name"]) for tag in rows[0]["theme_tags"]] == [
+                ("relevant", "白酒概念"),
+                ("hot", "超级品牌"),
+            ]
+            assert rows[0]["industry_name"] == "白酒"
+
+            await attach_stock_themes(hub, rows, scope="strategy")
+            assert [(tag["role"], tag["name"]) for tag in rows[0]["theme_tags"]] == [("hot", "超级品牌")]
         finally:
             market._concept_catalog = original
             await hub.aclose()
-        assert rows[0]["theme_id"] == "ths_306750"
-        assert rows[0]["theme_name"] == "超级品牌"
-        assert rows[0]["industry_name"] == "白酒"
-        assert rows[0]["industry_id"] == "sw3_850101"
-        assert rows[1]["theme_name"] == ""
-        assert rows[1]["industry_name"] == "银行"
 
     asyncio.run(scenario())
+
+
+def test_theme_board_context_skips_market_strategy_and_bare_watchlist():
+    catalog = [{"id": "ths_306750", "name": "超级品牌", "pct": 1.0}]
+    assert theme_board_context("market", "hs_a", "沪深A股", catalog) is None
+    assert theme_board_context("strategy", "strategy", "策略选股", catalog) is None
+    assert theme_board_context("codes", "", "自选", catalog) is None
+    assert theme_board_context("board", "sw1_340000", "食品饮料", catalog) == {
+        "id": "sw1_340000",
+        "name": "食品饮料",
+    }
+    assert theme_board_context("codes", "ths_306750", "自选", catalog) == {
+        "id": "ths_306750",
+        "name": "超级品牌",
+    }
+    assert theme_board_context("codes", "sw3_850101", "自选", catalog, {"name": "白酒Ⅲ"}) == {
+        "id": "sw3_850101",
+        "name": "白酒Ⅲ",
+    }

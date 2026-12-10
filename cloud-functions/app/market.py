@@ -1181,8 +1181,41 @@ async def _concept_catalog(hub: Hub) -> list[dict]:
         return [row for row in (hub.ths_concepts or []) if row.get("id") and row.get("name")]
 
 
-async def attach_stock_themes(hub: Hub, rows: list[dict]) -> None:
-    """给成分股挂上同花顺题材。选所属概念里今日涨幅最高的一个。失败时留空，不影响行情。"""
+def theme_board_context(scope: str, node: str | None, listed_name: str | None, catalog: list[dict], meta: dict | None = None) -> dict | None:
+    """当前左侧申万或概念板块。全市场、策略选股、没选板块的自选没有这个上下文。"""
+    if scope not in {"board", "codes"}:
+        return None
+    node = str(node or "")
+    if not node.startswith(("sw1_", "sw2_", "sw3_", "ths_", "gn_", "chgn_")):
+        return None
+    name = ""
+    if scope == "board":
+        name = str(listed_name or "").strip()
+        if name == node:
+            name = ""
+    if not name and meta:
+        meta_name = str(meta.get("name") or "").strip()
+        if meta_name and meta_name != node:
+            name = meta_name
+    if not name:
+        for row in catalog:
+            if str(row.get("id") or "") == node:
+                name = str(row.get("name") or "").strip()
+                break
+    if not name and not node.startswith(("ths_", "gn_", "chgn_")):
+        return None
+    return {"id": node, "name": name}
+
+
+async def attach_stock_themes(
+    hub: Hub,
+    rows: list[dict],
+    *,
+    scope: str = "",
+    node: str | None = None,
+    board_name: str | None = None,
+) -> None:
+    """给成分股挂上同花顺题材：相关和今日涨幅最高各一条，相同则只留一条。失败时留空。"""
     if not rows:
         return
     try:
@@ -1195,22 +1228,19 @@ async def attach_stock_themes(hub: Hub, rows: list[dict]) -> None:
             catalog = []
         if not catalog:
             return
+        board = theme_board_context(scope, node, board_name, catalog, hub.board_meta.get(str(node or "")))
         now = time.monotonic()
         for row in rows:
             code = str(row.get("code") or "")
             cached = hub.theme_members.get(code)
             if cached is None or now - cached[0] >= THEME_MEMBER_TTL:
                 continue
-            theme = primary_theme(cached[1], catalog)
+            theme = primary_theme(cached[1], catalog, board)
             if not theme:
-                row["theme_id"] = ""
-                row["theme_name"] = ""
-                row["theme_pct"] = None
+                row["theme_tags"] = []
                 row["theme_others"] = []
                 continue
-            row["theme_id"] = theme["id"]
-            row["theme_name"] = theme["name"]
-            row["theme_pct"] = theme["pct"]
+            row["theme_tags"] = theme["tags"]
             row["theme_others"] = theme["others"]
     except Exception:
         return
@@ -3175,9 +3205,7 @@ def stock_public(row: dict) -> dict:
         "limit_tag": row.get("limit_tag"),
         "industry_name": row.get("industry_name") or "",
         "industry_id": row.get("industry_id") or "",
-        "theme_id": row.get("theme_id") or "",
-        "theme_name": row.get("theme_name") or "",
-        "theme_pct": row.get("theme_pct"),
+        "theme_tags": row.get("theme_tags") or [],
         "theme_others": row.get("theme_others") or [],
         "market": row.get("market"),
         "st": row.get("st"),

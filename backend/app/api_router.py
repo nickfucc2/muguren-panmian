@@ -125,7 +125,13 @@ def build_api_router(hub_of: HubGetter) -> APIRouter:
                 raise UpstreamError("参数", "个股范围不正确")
         except UpstreamError as exc:
             return fail(exc)
-        await attach_stock_themes(hub_of(request), data.get("items") or [])
+        await attach_stock_themes(
+            hub_of(request),
+            data.get("items") or [],
+            scope=scope,
+            node=data.get("node"),
+            board_name=data.get("name") if scope == "board" else None,
+        )
         payload = {**data, "items": [stock_public(row) for row in data["items"]]}
         if scope == "strategy" and "strategy" in data:
             payload["strategy"] = data["strategy"]

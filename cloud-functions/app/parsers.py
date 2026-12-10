@@ -724,12 +724,43 @@ def parse_ths_stock_concepts(html: str) -> list[dict]:
     return rows
 
 
-def primary_theme(concepts: list[dict], catalog: list[dict]) -> dict | None:
-    """题材：这只股票所属同花顺概念里，今日涨幅最高的一个。
+def _name_contains(board_name: str, concept_name: str) -> bool:
+    """板块名和概念名互相包含，且较短的一边至少两个字。同名不算包含。"""
+    if not board_name or not concept_name or board_name == concept_name:
+        return False
+    shorter, longer = (board_name, concept_name) if len(board_name) <= len(concept_name) else (concept_name, board_name)
+    return len(shorter) >= 2 and shorter in longer
+
+
+def _board_match_tier(item: dict, board: dict | None) -> int | None:
+    """和当前板块的匹配档。0 同名，1 就是正在看的概念，2 名称互相包含。对不上返回 None。"""
+    if not board:
+        return None
+    board_name = str(board.get("name") or "").strip()
+    board_id = str(board.get("id") or "").strip()
+    name = str(item.get("name") or "").strip()
+    concept_id = str(item.get("id") or "").strip()
+    if board_name and name == board_name:
+        return 0
+    if board_id and concept_id and concept_id == board_id:
+        return 1
+    if _name_contains(board_name, name):
+        return 2
+    return None
+
+
+def _theme_tag(item: dict, role: str) -> dict:
+    return {"id": item["id"], "name": item["name"], "pct": item["pct"], "role": role}
+
+
+def primary_theme(concepts: list[dict], catalog: list[dict], board: dict | None = None) -> dict | None:
+    """题材同时给出两条同花顺概念：和当前板块最相关的，以及今日涨幅最高的。
 
     concepts 来自 F10，catalog 是概念榜（含今日涨幅）。
-    对不上今日涨幅榜的概念不参与评选；一个都对不上时返回 None。
-    涨幅相同则保持概念页上的先后。其余题材放在 others，没有涨幅的排在后面。
+    board 是当前左侧板块的 id/名称。自选没选板块、全市场、策略选股没有板块，只返回涨幅最高。
+    相关：同名优先，其次是正在看的这条概念，再其次是名称互相包含；同一档里取今日涨幅更高的。
+    两条是同一个概念时 tags 只有一条，role 为 both。对不上今日涨幅榜的不参与评选。
+    涨幅相同则保持概念页上的先后。没放进格子的题材在 others。
     """
     if not concepts or not catalog:
         return None
@@ -771,21 +802,33 @@ def primary_theme(concepts: list[dict], catalog: list[dict]) -> dict | None:
         resolved.append({"id": concept_id, "name": concept_name, "pct": float(hit["pct"])})
     if not resolved:
         return None
-    resolved.sort(key=lambda item: item["pct"], reverse=True)
-    primary = resolved[0]
-    others = [{"name": item["name"], "pct": item["pct"]} for item in resolved[1:]]
-    shown = {primary["name"], *(item["name"] for item in others)}
+    ordered = sorted(resolved, key=lambda item: item["pct"], reverse=True)
+    hot = ordered[0]
+    matched = [(_board_match_tier(item, board), item) for item in resolved]
+    matched = [(tier, item) for tier, item in matched if tier is not None]
+    relevant = None
+    if matched:
+        best = min(tier for tier, _item in matched)
+        pool = [item for tier, item in matched if tier == best]
+        pool.sort(key=lambda item: item["pct"], reverse=True)
+        relevant = pool[0]
+    if relevant and relevant["id"] != hot["id"]:
+        tags = [_theme_tag(relevant, "relevant"), _theme_tag(hot, "hot")]
+    elif relevant:
+        tags = [_theme_tag(hot, "both")]
+    else:
+        tags = [_theme_tag(hot, "hot")]
+    shown_ids = {tag["id"] for tag in tags}
+    rest = [item for item in ordered if item["id"] not in shown_ids]
+    others = [{"name": item["name"], "pct": item["pct"]} for item in rest]
+    shown_names = {tag["name"] for tag in tags}
+    shown_names.update(item["name"] for item in others)
     for name in unmatched:
-        if name in shown:
+        if name in shown_names:
             continue
-        shown.add(name)
+        shown_names.add(name)
         others.append({"name": name, "pct": None})
-    return {
-        "id": primary["id"],
-        "name": primary["name"],
-        "pct": primary["pct"],
-        "others": others,
-    }
+    return {"tags": tags, "others": others}
 
 
 def parse_ths_concept_stocks(html: str) -> tuple[list[dict], int]:

@@ -336,16 +336,50 @@ def test_primary_theme_is_highest_gain_concept_not_industry():
         {"id": "ths_306750", "cid": "306750", "name": "超级品牌", "pct": 4.5},
         {"id": "sw3_850101", "name": "白酒", "pct": 9.9},
     ]
+    def roles(theme):
+        return [(tag["role"], tag["name"]) for tag in theme["tags"]]
+
     theme = primary_theme(concepts, catalog)
     assert theme is not None
-    assert theme["id"] == "ths_306750"
-    assert theme["name"] == "超级品牌"
-    assert theme["pct"] == 4.5
-    assert theme["name"] != "白酒"
+    assert roles(theme) == [("hot", "超级品牌")]
+    assert theme["tags"][0]["name"] != "白酒"
     assert theme["others"] == [
         {"name": "白酒概念", "pct": 1.2},
         {"name": "国企改革", "pct": None},
     ]
+    # 相关和最热不是同一个：两行都留。同名优先于编号。
+    on_baijiu = primary_theme(concepts, catalog, {"id": "ths_301496", "name": "白酒概念"})
+    assert roles(on_baijiu) == [("relevant", "白酒概念"), ("hot", "超级品牌")]
+    assert on_baijiu["others"] == [{"name": "国企改革", "pct": None}]
+    exact_over_id = primary_theme(
+        concepts,
+        catalog,
+        {"id": "ths_301496", "name": "超级品牌"},
+    )
+    assert roles(exact_over_id) == [("both", "超级品牌")]
+    by_id = primary_theme(concepts, catalog, {"id": "ths_301496", "name": "食品饮料"})
+    assert roles(by_id) == [("relevant", "白酒概念"), ("hot", "超级品牌")]
+    # 多个名称包含时，相关取涨幅更高的；有同名则相关用同名，最热仍单独保留。
+    chip_concepts = [
+        {"cid": "1", "name": "芯片概念"},
+        {"cid": "2", "name": "存储芯片"},
+        {"cid": "3", "name": "芯片"},
+    ]
+    chip_catalog = [
+        {"id": "ths_1", "name": "芯片概念", "pct": 1.0},
+        {"id": "ths_2", "name": "存储芯片", "pct": 3.0},
+        {"id": "ths_3", "name": "芯片", "pct": 0.2},
+    ]
+    assert roles(primary_theme(chip_concepts[:2], chip_catalog, {"id": "sw1_270000", "name": "芯片"})) == [
+        ("both", "存储芯片"),
+    ]
+    assert roles(primary_theme(chip_concepts, chip_catalog, {"id": "sw1_270000", "name": "芯片"})) == [
+        ("relevant", "芯片"),
+        ("hot", "存储芯片"),
+    ]
+    # 申万板块名对不上任何概念时，只留今日涨幅最高。
+    fallback = primary_theme(concepts, catalog, {"id": "sw1_340000", "name": "食品饮料"})
+    assert roles(fallback) == [("hot", "超级品牌")]
     tied = [
         {"cid": "1", "name": "甲"},
         {"cid": "2", "name": "乙"},
@@ -354,12 +388,12 @@ def test_primary_theme_is_highest_gain_concept_not_industry():
         {"id": "ths_1", "name": "甲", "pct": 2.0},
         {"id": "ths_2", "name": "乙", "pct": 2.0},
     ]
-    assert primary_theme(tied, tie_catalog)["name"] == "甲"
+    assert primary_theme(tied, tie_catalog)["tags"][0]["name"] == "甲"
     by_name = primary_theme(
         [{"cid": "999", "name": "白酒概念"}],
         [{"id": "ths_301496", "name": "白酒概念", "pct": -0.4}],
     )
-    assert by_name["id"] == "ths_301496"
+    assert by_name["tags"][0]["id"] == "ths_301496"
     assert primary_theme(concepts, []) is None
     assert primary_theme([], catalog) is None
     assert primary_theme([{"cid": "309034", "name": "国企改革"}], catalog) is None

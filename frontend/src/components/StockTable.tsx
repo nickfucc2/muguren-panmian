@@ -39,11 +39,66 @@ function read(row: Stock, key: SortKey): number | string | null {
 }
 
 function themeTitle(row: Stock): string {
+  const tags = row.theme_tags || []
+  const bits = tags.map((tag) => {
+    const gain = tag.pct == null ? "" : ` ${pct(tag.pct)}`
+    if (tag.role === "relevant") return `相关 ${tag.name}${gain}`
+    if (tag.role === "hot") return `最热 ${tag.name}${gain}`
+    return `${tag.name}${gain}（相关，也是今日涨幅最高）`
+  })
   const others = row.theme_others || []
   const shown = others.slice(0, 8).map((item) => (item.pct == null ? item.name : `${item.name} ${pct(item.pct)}`))
   const more = others.length > shown.length ? ` 等 ${others.length} 个` : ""
-  const head = row.theme_pct == null ? "同花顺概念" : `同花顺概念里今日涨幅最高（${pct(row.theme_pct)}）`
+  const head = bits.join("；") || "同花顺概念"
   return shown.length ? `${head}。其余：${shown.join("、")}${more}` : head
+}
+
+function ThemeCell({
+  row,
+  onSelect,
+}: {
+  row: Stock
+  onSelect?: (id: string, name: string) => void
+}) {
+  const tags = row.theme_tags || []
+  if (!tags.length) return <span>—</span>
+  const labeled = tags.length > 1
+  return (
+    <span className="inline-flex max-w-[9.5rem] flex-col items-start gap-0.5">
+      {tags.map((tag) => {
+        const label = tag.role === "relevant" ? "相关" : tag.role === "hot" ? "最热" : ""
+        const body = (
+          <>
+            {labeled && label ? (
+              <span className={`shrink-0 text-[10px] ${tag.role === "relevant" ? "text-gold" : "text-up"}`}>{label}</span>
+            ) : null}
+            <span className="truncate">{tag.name}</span>
+          </>
+        )
+        if (!onSelect) {
+          return (
+            <span key={`${tag.role}-${tag.id}`} className="inline-flex max-w-full items-baseline gap-1" title={themeTitle(row)}>
+              {body}
+            </span>
+          )
+        }
+        return (
+          <button
+            key={`${tag.role}-${tag.id}`}
+            type="button"
+            className="inline-flex max-w-full items-baseline gap-1 text-left text-paper underline-offset-2 hover:underline"
+            title={themeTitle(row)}
+            onClick={(event) => {
+              event.stopPropagation()
+              onSelect(tag.id, tag.name)
+            }}
+          >
+            {body}
+          </button>
+        )
+      })}
+    </span>
+  )
 }
 
 function cell(row: Stock, key: SortKey) {
@@ -259,7 +314,7 @@ export function StockTable({
         {error ? ` ${error}` : ""}
       </p>
       <div className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
-        <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1180px]" : "min-w-[920px]"}`}>
+        <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1240px]" : "min-w-[980px]"}`}>
           <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
             <tr>
               <th className="font-normal"> </th>
@@ -278,7 +333,10 @@ export function StockTable({
               >
                 {mode === "strategy" ? "来源板块" : "申万三级"}
               </th>
-              <th className="font-normal" title="同花顺概念里，今日涨幅最高的一个。其余题材见悬停。没有概念时显示—。">
+              <th
+                className="font-normal"
+                title="同时放两个同花顺概念：相关是和当前板块对得上的（同名优先），最热是今日涨幅最高的。同一个只显示一次。自选和策略没有当前板块时只显示最热。其余题材见悬停。"
+              >
                 题材
               </th>
             </tr>
@@ -335,21 +393,7 @@ export function StockTable({
                   )}
                 </td>
                 <td className="text-muted">
-                  {row.theme_name && row.theme_id && onSelectTheme ? (
-                    <button
-                      type="button"
-                      className="block max-w-[7.5rem] truncate text-left text-paper underline-offset-2 hover:underline"
-                      title={themeTitle(row)}
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        onSelectTheme(row.theme_id!, row.theme_name!)
-                      }}
-                    >
-                      {row.theme_name}
-                    </button>
-                  ) : (
-                    <span title={row.theme_name ? themeTitle(row) : undefined}>{row.theme_name || "—"}</span>
-                  )}
+                  <ThemeCell row={row} onSelect={onSelectTheme} />
                 </td>
               </tr>
             ))}
