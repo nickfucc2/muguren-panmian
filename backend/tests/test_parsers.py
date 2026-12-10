@@ -21,6 +21,8 @@ from app.parsers import (
     summarize_shenwan_board,
     parse_ths_concept_stocks,
     parse_ths_gn_section,
+    parse_ths_stock_concepts,
+    primary_theme,
     move_strength,
     dedupe_moves,
     limit_review_tables,
@@ -298,6 +300,103 @@ def test_ths_concept_section_and_stocks():
     assert pages == 3
     assert [row["code"] for row in stocks] == ["000831", "600111"]
     assert stocks[0]["name"] == "中国稀土"
+
+
+CONCEPT_PAGE = """
+<title>贵州茅台(600519) 概念题材_F10</title>
+<a topStock="601579,600467" class="J_popLink" href="javascript:void(0);" cid="301496"
+    tag="白酒概念">白酒概念</a>
+<a cid="306750" tag="超级品牌">超级品牌</a>
+<a tag="国企改革" cid="309034">国企改革</a>
+<a cid="301496" tag="白酒概念">白酒概念</a>
+<td class="gnName" clid="885525">白酒概念</td>
+"""
+
+
+def test_ths_stock_concepts_keep_f10_order_and_drop_duplicates():
+    rows = parse_ths_stock_concepts(CONCEPT_PAGE)
+    assert rows == [
+        {"cid": "301496", "name": "白酒概念"},
+        {"cid": "306750", "name": "超级品牌"},
+        {"cid": "309034", "name": "国企改革"},
+    ]
+    assert parse_ths_stock_concepts("<title>概念题材</title><table></table>") == []
+    try:
+        parse_ths_stock_concepts("<html>登录</html>")
+    except ValueError as exc:
+        assert "概念题材" in str(exc)
+    else:
+        raise AssertionError("拦截页不能当成没有概念")
+
+
+def test_primary_theme_is_highest_gain_concept_not_industry():
+    concepts = parse_ths_stock_concepts(CONCEPT_PAGE)
+    catalog = [
+        {"id": "ths_301496", "name": "白酒概念", "pct": 1.2},
+        {"id": "ths_306750", "cid": "306750", "name": "超级品牌", "pct": 4.5},
+        {"id": "sw3_850101", "name": "白酒", "pct": 9.9},
+    ]
+    def roles(theme):
+        return [(tag["role"], tag["name"]) for tag in theme["tags"]]
+
+    theme = primary_theme(concepts, catalog)
+    assert theme is not None
+    assert roles(theme) == [("hot", "超级品牌")]
+    assert theme["tags"][0]["name"] != "白酒"
+    assert theme["others"] == [
+        {"name": "白酒概念", "pct": 1.2},
+        {"name": "国企改革", "pct": None},
+    ]
+    # 相关和最热不是同一个：两行都留。同名优先于编号。
+    on_baijiu = primary_theme(concepts, catalog, {"id": "ths_301496", "name": "白酒概念"})
+    assert roles(on_baijiu) == [("relevant", "白酒概念"), ("hot", "超级品牌")]
+    assert on_baijiu["others"] == [{"name": "国企改革", "pct": None}]
+    exact_over_id = primary_theme(
+        concepts,
+        catalog,
+        {"id": "ths_301496", "name": "超级品牌"},
+    )
+    assert roles(exact_over_id) == [("both", "超级品牌")]
+    by_id = primary_theme(concepts, catalog, {"id": "ths_301496", "name": "食品饮料"})
+    assert roles(by_id) == [("relevant", "白酒概念"), ("hot", "超级品牌")]
+    # 多个名称包含时，相关取涨幅更高的；有同名则相关用同名，最热仍单独保留。
+    chip_concepts = [
+        {"cid": "1", "name": "芯片概念"},
+        {"cid": "2", "name": "存储芯片"},
+        {"cid": "3", "name": "芯片"},
+    ]
+    chip_catalog = [
+        {"id": "ths_1", "name": "芯片概念", "pct": 1.0},
+        {"id": "ths_2", "name": "存储芯片", "pct": 3.0},
+        {"id": "ths_3", "name": "芯片", "pct": 0.2},
+    ]
+    assert roles(primary_theme(chip_concepts[:2], chip_catalog, {"id": "sw1_270000", "name": "芯片"})) == [
+        ("both", "存储芯片"),
+    ]
+    assert roles(primary_theme(chip_concepts, chip_catalog, {"id": "sw1_270000", "name": "芯片"})) == [
+        ("relevant", "芯片"),
+        ("hot", "存储芯片"),
+    ]
+    # 申万板块名对不上任何概念时，只留今日涨幅最高。
+    fallback = primary_theme(concepts, catalog, {"id": "sw1_340000", "name": "食品饮料"})
+    assert roles(fallback) == [("hot", "超级品牌")]
+    tied = [
+        {"cid": "1", "name": "甲"},
+        {"cid": "2", "name": "乙"},
+    ]
+    tie_catalog = [
+        {"id": "ths_1", "name": "甲", "pct": 2.0},
+        {"id": "ths_2", "name": "乙", "pct": 2.0},
+    ]
+    assert primary_theme(tied, tie_catalog)["tags"][0]["name"] == "甲"
+    by_name = primary_theme(
+        [{"cid": "999", "name": "白酒概念"}],
+        [{"id": "ths_301496", "name": "白酒概念", "pct": -0.4}],
+    )
+    assert by_name["tags"][0]["id"] == "ths_301496"
+    assert primary_theme(concepts, []) is None
+    assert primary_theme([], catalog) is None
+    assert primary_theme([{"cid": "309034", "name": "国企改革"}], catalog) is None
 
 
 def test_shenwan_level3_requires_the_2021_catalog():

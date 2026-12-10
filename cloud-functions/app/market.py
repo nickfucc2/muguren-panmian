@@ -37,6 +37,8 @@ from app.parsers import (
     parse_tencent_quotes,
     parse_ths_concept_stocks,
     parse_ths_gn_section,
+    parse_ths_stock_concepts,
+    primary_theme,
     dedupe_moves,
     limit_review_tables,
     move_strength,
@@ -83,6 +85,9 @@ USER_AGENT = (
 THS_HEXIN_JS = Path(__file__).resolve().parent / "ths_hexin_v.js"
 THS_CONCEPT_SOURCE = "同花顺概念"
 THS_CONCEPT_NOTE = "同花顺概念指数涨幅"
+THEME_MEMBER_TTL = 6 * 3600
+THEME_FAIL_COOLDOWN = 50
+THEME_FETCH_CONCURRENCY = 4
 CACHE_DIR = Path(os.environ.get("MUGUREN_CACHE_DIR", "/tmp/muguren-cache"))
 GLOBAL_SNAP_PATH = CACHE_DIR / "global.json"
 GLOBAL_SEED_PATH = Path(__file__).resolve().parent / "data" / "global_seed.json"
@@ -130,6 +135,12 @@ class Hub:
         self.ths_history: dict[str, tuple[float, list, list]] = {}
         self.ths_hexin: tuple[float, str] | None = None
         self.ths_concepts: list[dict] = []
+        # code -> (fetched_at monotonic, [{cid, name}])。题材归属变化慢，涨幅另按概念榜现算。
+        self.theme_members: dict[str, tuple[float, list]] = {}
+        self.theme_tasks: dict[str, asyncio.Task] = {}
+        self.theme_fail_until: dict[str, float] = {}
+        self.theme_disk_loaded = False
+        self.theme_sem: asyncio.Semaphore | None = None
         self.warm_node: str | None = None
         self._warm_task: asyncio.Task | None = None
         self._warm_stop = asyncio.Event()
@@ -1011,6 +1022,228 @@ async def _concept_search_index(hub: Hub) -> list[dict]:
 
     data, _stale = await hub.store.fetch("concept-search-index", 600, factory, stale=3600)
     return data
+
+
+def _theme_disk_path() -> Path:
+    return CACHE_DIR / "ths-stock-concepts.json"
+
+
+def _load_theme_disk(hub: Hub) -> None:
+    if hub.theme_disk_loaded:
+        return
+    hub.theme_disk_loaded = True
+    try:
+        payload = json.loads(_theme_disk_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    codes = payload.get("codes") if isinstance(payload, dict) else None
+    if not isinstance(codes, dict):
+        return
+    now_wall = time.time()
+    now_mono = time.monotonic()
+    for code, item in codes.items():
+        if not (isinstance(code, str) and CODE_RE.fullmatch(code) and isinstance(item, dict)):
+            continue
+        saved = item.get("at")
+        concepts = item.get("concepts")
+        if not isinstance(saved, (int, float)) or not isinstance(concepts, list):
+            continue
+        age = now_wall - float(saved)
+        if age < 0 or age > THEME_MEMBER_TTL or code in hub.theme_members:
+            continue
+        hub.theme_members[code] = (now_mono - age, concepts)
+
+
+def _write_theme_disk(hub: Hub) -> None:
+    now_mono = time.monotonic()
+    now_wall = time.time()
+    codes: dict[str, dict] = {}
+    for code, (stamp, concepts) in hub.theme_members.items():
+        age = now_mono - stamp
+        if age > THEME_MEMBER_TTL or not isinstance(concepts, list):
+            continue
+        codes[code] = {"at": now_wall - age, "concepts": concepts}
+    path = _theme_disk_path()
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"codes": codes}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return
+
+
+def _theme_semaphore(hub: Hub) -> asyncio.Semaphore:
+    if hub.theme_sem is None:
+        hub.theme_sem = asyncio.Semaphore(THEME_FETCH_CONCURRENCY)
+    return hub.theme_sem
+
+
+async def _fetch_stock_concepts(hub: Hub, code: str) -> list[dict]:
+    html = await _request(
+        hub,
+        f"https://basic.10jqka.com.cn/{code}/concept.html",
+        None,
+        12,
+        "同花顺概念",
+        "gbk",
+    )
+    try:
+        return parse_ths_stock_concepts(html)
+    except ValueError as exc:
+        raise UpstreamError("同花顺概念", str(exc)) from exc
+
+
+async def _load_one_theme(hub: Hub, code: str) -> None:
+    try:
+        async with _theme_semaphore(hub):
+            for attempt in range(2):
+                try:
+                    concepts = await _fetch_stock_concepts(hub, code)
+                    break
+                except UpstreamError:
+                    if attempt == 0:
+                        await asyncio.sleep(0.35)
+                        continue
+                    hub.theme_fail_until[code] = time.monotonic() + THEME_FAIL_COOLDOWN
+                    return
+            else:
+                return
+            hub.theme_members[code] = (time.monotonic(), concepts)
+            hub.theme_fail_until.pop(code, None)
+    finally:
+        current = hub.theme_tasks.get(code)
+        if current is asyncio.current_task():
+            hub.theme_tasks.pop(code, None)
+
+
+async def _save_themes_later(hub: Hub, tasks: set[asyncio.Task]) -> None:
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    _write_theme_disk(hub)
+
+
+async def _ensure_theme_membership(hub: Hub, codes: list[str], budget: float) -> None:
+    """补齐股票到同花顺概念的归属。budget 到了就返回，没完成的请求继续在后台跑。"""
+    _load_theme_disk(hub)
+    now = time.monotonic()
+    pending: list[asyncio.Task] = []
+    seen: set[str] = set()
+    for code in codes:
+        if code in seen:
+            continue
+        seen.add(code)
+        cached = hub.theme_members.get(code)
+        if cached and now - cached[0] < THEME_MEMBER_TTL:
+            continue
+        if hub.theme_fail_until.get(code, 0) > now:
+            continue
+        task = hub.theme_tasks.get(code)
+        if task is None or task.done():
+            task = asyncio.create_task(_load_one_theme(hub, code), name=f"theme-{code}")
+            hub.theme_tasks[code] = task
+        pending.append(task)
+    if not pending:
+        return
+    if budget > 0:
+        done, not_done = await asyncio.wait(pending, timeout=budget)
+    else:
+        done, not_done = set(), set(pending)
+    if done:
+        _write_theme_disk(hub)
+    if not_done:
+        asyncio.create_task(_save_themes_later(hub, set(not_done)))
+
+
+def _theme_fetch_budget(hub: Hub, codes: list[str]) -> float:
+    """冷启动多等一会儿，让第一屏能填上题材；之后报价刷新不再被概念页拖住。"""
+    _load_theme_disk(hub)
+    now = time.monotonic()
+    unique = list(dict.fromkeys(codes))
+    if not unique:
+        return 0.0
+    cached_n = 0
+    for code in unique:
+        cached = hub.theme_members.get(code)
+        if cached and now - cached[0] < THEME_MEMBER_TTL:
+            cached_n += 1
+    if cached_n == len(unique):
+        return 0.0
+    if cached_n == 0:
+        return 5.0
+    return 0.25
+
+
+async def _concept_catalog(hub: Hub) -> list[dict]:
+    try:
+        return await _concept_search_index(hub)
+    except UpstreamError:
+        return [row for row in (hub.ths_concepts or []) if row.get("id") and row.get("name")]
+
+
+def theme_board_context(scope: str, node: str | None, listed_name: str | None, catalog: list[dict], meta: dict | None = None) -> dict | None:
+    """当前左侧申万或概念板块。全市场、策略选股、没选板块的自选没有这个上下文。"""
+    if scope not in {"board", "codes"}:
+        return None
+    node = str(node or "")
+    if not node.startswith(("sw1_", "sw2_", "sw3_", "ths_", "gn_", "chgn_")):
+        return None
+    name = ""
+    if scope == "board":
+        name = str(listed_name or "").strip()
+        if name == node:
+            name = ""
+    if not name and meta:
+        meta_name = str(meta.get("name") or "").strip()
+        if meta_name and meta_name != node:
+            name = meta_name
+    if not name:
+        for row in catalog:
+            if str(row.get("id") or "") == node:
+                name = str(row.get("name") or "").strip()
+                break
+    if not name and not node.startswith(("ths_", "gn_", "chgn_")):
+        return None
+    return {"id": node, "name": name}
+
+
+async def attach_stock_themes(
+    hub: Hub,
+    rows: list[dict],
+    *,
+    scope: str = "",
+    node: str | None = None,
+    board_name: str | None = None,
+) -> None:
+    """给成分股挂上同花顺题材：相关和今日涨幅最高各一条，相同则只留一条。失败时留空。"""
+    if not rows:
+        return
+    try:
+        codes = [str(row.get("code") or "") for row in rows if CODE_RE.fullmatch(str(row.get("code") or ""))]
+        catalog_task = asyncio.create_task(_concept_catalog(hub))
+        await _ensure_theme_membership(hub, codes, _theme_fetch_budget(hub, codes))
+        try:
+            catalog = await catalog_task
+        except Exception:
+            catalog = []
+        if not catalog:
+            return
+        board = theme_board_context(scope, node, board_name, catalog, hub.board_meta.get(str(node or "")))
+        now = time.monotonic()
+        for row in rows:
+            code = str(row.get("code") or "")
+            cached = hub.theme_members.get(code)
+            if cached is None or now - cached[0] >= THEME_MEMBER_TTL:
+                continue
+            theme = primary_theme(cached[1], catalog, board)
+            if not theme:
+                row["theme_tags"] = []
+                row["theme_others"] = []
+                continue
+            row["theme_tags"] = theme["tags"]
+            row["theme_others"] = theme["others"]
+    except Exception:
+        return
 
 
 async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[dict, bool]:
@@ -2972,6 +3205,8 @@ def stock_public(row: dict) -> dict:
         "limit_tag": row.get("limit_tag"),
         "industry_name": row.get("industry_name") or "",
         "industry_id": row.get("industry_id") or "",
+        "theme_tags": row.get("theme_tags") or [],
+        "theme_others": row.get("theme_others") or [],
         "market": row.get("market"),
         "st": row.get("st"),
         "score": row.get("score"),

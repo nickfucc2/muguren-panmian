@@ -38,6 +38,69 @@ function read(row: Stock, key: SortKey): number | string | null {
   return row[key]
 }
 
+function themeTitle(row: Stock): string {
+  const tags = row.theme_tags || []
+  const bits = tags.map((tag) => {
+    const gain = tag.pct == null ? "" : ` ${pct(tag.pct)}`
+    if (tag.role === "relevant") return `相关 ${tag.name}${gain}`
+    if (tag.role === "hot") return `最热 ${tag.name}${gain}`
+    return `${tag.name}${gain}（相关，也是今日涨幅最高）`
+  })
+  const others = row.theme_others || []
+  const shown = others.slice(0, 8).map((item) => (item.pct == null ? item.name : `${item.name} ${pct(item.pct)}`))
+  const more = others.length > shown.length ? ` 等 ${others.length} 个` : ""
+  const head = bits.join("；") || "同花顺概念"
+  return shown.length ? `${head}。其余：${shown.join("、")}${more}` : head
+}
+
+function ThemeCell({
+  row,
+  onSelect,
+}: {
+  row: Stock
+  onSelect?: (id: string, name: string) => void
+}) {
+  const tags = row.theme_tags || []
+  if (!tags.length) return <span>—</span>
+  const labeled = tags.length > 1
+  return (
+    <span className="inline-flex max-w-[9.5rem] flex-col items-start gap-0.5">
+      {tags.map((tag) => {
+        const label = tag.role === "relevant" ? "相关" : tag.role === "hot" ? "最热" : ""
+        const body = (
+          <>
+            {labeled && label ? (
+              <span className={`shrink-0 text-[10px] ${tag.role === "relevant" ? "text-gold" : "text-up"}`}>{label}</span>
+            ) : null}
+            <span className="truncate">{tag.name}</span>
+          </>
+        )
+        if (!onSelect) {
+          return (
+            <span key={`${tag.role}-${tag.id}`} className="inline-flex max-w-full items-baseline gap-1" title={themeTitle(row)}>
+              {body}
+            </span>
+          )
+        }
+        return (
+          <button
+            key={`${tag.role}-${tag.id}`}
+            type="button"
+            className="inline-flex max-w-full items-baseline gap-1 text-left text-paper underline-offset-2 hover:underline"
+            title={themeTitle(row)}
+            onClick={(event) => {
+              event.stopPropagation()
+              onSelect(tag.id, tag.name)
+            }}
+          >
+            {body}
+          </button>
+        )
+      })}
+    </span>
+  )
+}
+
 function cell(row: Stock, key: SortKey) {
   if (key === "score") return <ScoreMark adapt={row.adapt} />
   if (key === "pct" || key === "speed") return <span className={`num ${toneClass(row[key])}`}>{pct(row[key])}</span>
@@ -76,6 +139,7 @@ export function StockTable({
   onToggleStar,
   onExplain,
   onSelectLevel3,
+  onSelectTheme,
   backLabel,
   onBackBoard,
   focusCode,
@@ -95,6 +159,7 @@ export function StockTable({
   onToggleStar: (code: string) => void
   onExplain: () => void
   onSelectLevel3?: (id: string, name: string) => void
+  onSelectTheme?: (id: string, name: string) => void
   backLabel?: string | null
   onBackBoard?: () => void
   focusCode?: string | null
@@ -167,7 +232,7 @@ export function StockTable({
   }
 
   const summary = list?.summary
-  const colSpan = columns.length + 3
+  const colSpan = columns.length + 4
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
       {loading && (
@@ -249,7 +314,7 @@ export function StockTable({
         {error ? ` ${error}` : ""}
       </p>
       <div className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
-        <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1080px]" : "min-w-[820px]"}`}>
+        <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1240px]" : "min-w-[980px]"}`}>
           <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
             <tr>
               <th className="font-normal"> </th>
@@ -267,6 +332,12 @@ export function StockTable({
                 title={mode === "strategy" ? "命中策略的申万一级来源板块" : "申万2021三级。对不上的留空，不用当前板块名，也不用涨停池里的二级简称"}
               >
                 {mode === "strategy" ? "来源板块" : "申万三级"}
+              </th>
+              <th
+                className="font-normal"
+                title="同时放两个同花顺概念：相关是和当前板块对得上的（同名优先），最热是今日涨幅最高的。同一个只显示一次。自选和策略没有当前板块时只显示最热。其余题材见悬停。"
+              >
+                题材
               </th>
             </tr>
           </thead>
@@ -320,6 +391,9 @@ export function StockTable({
                   ) : (
                     row.industry_name || "—"
                   )}
+                </td>
+                <td className="text-muted">
+                  <ThemeCell row={row} onSelect={onSelectTheme} />
                 </td>
               </tr>
             ))}

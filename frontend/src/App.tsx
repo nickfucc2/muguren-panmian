@@ -641,6 +641,21 @@ export default function App() {
             setLevel2Error("")
             setSelection({ id, name, kind: "industry", pinned: true })
           }}
+          onSelectTheme={(id, name) => {
+            setFocusCode(null)
+            setMode("board")
+            setLevel2Parent(null)
+            setLevel2Boards([])
+            setLevel2Error("")
+            setReturnBoard(null)
+            if (kind !== "concept") {
+              setKind("concept")
+              setBoards([])
+              setBoardsLoading(true)
+              setErrors((prev) => ({ ...prev, boards: "" }))
+            }
+            setSelection({ id, name, kind: "concept" })
+          }}
           focusCode={focusCode}
           onFocused={(code) => setFocusCode((current) => (current === code ? null : current))}
         />
