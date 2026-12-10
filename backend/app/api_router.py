@@ -28,6 +28,7 @@ from app.market import (
     get_rhythm,
     get_stock_detail,
     get_stock_list,
+    attach_stock_themes,
     get_strategy_picks,
     get_unusual,
     search,
@@ -124,6 +125,7 @@ def build_api_router(hub_of: HubGetter) -> APIRouter:
                 raise UpstreamError("参数", "个股范围不正确")
         except UpstreamError as exc:
             return fail(exc)
+        await attach_stock_themes(hub_of(request), data.get("items") or [])
         payload = {**data, "items": [stock_public(row) for row in data["items"]]}
         if scope == "strategy" and "strategy" in data:
             payload["strategy"] = data["strategy"]

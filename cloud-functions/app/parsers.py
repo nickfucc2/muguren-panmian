@@ -2,6 +2,7 @@
 
 import json
 import re
+from html import unescape
 
 from pypinyin import Style, lazy_pinyin
 
@@ -704,6 +705,87 @@ def parse_ths_gn_section(html: str) -> list[dict]:
     if len(rows) < 40:
         raise ValueError("同花顺概念目录不完整")
     return rows
+
+
+def parse_ths_stock_concepts(html: str) -> list[dict]:
+    """同花顺 F10 概念题材页：这只股票所属概念的 cid 和名称。可为空。"""
+    if "概念题材" not in html and "gnName" not in html:
+        raise ValueError("不是同花顺概念题材页")
+    rows = []
+    seen: set[str] = set()
+    for match in re.finditer(r"<a\b([^>]*\bcid=\"(\d+)\"[^>]*)>", html, re.I):
+        attrs, cid = match.group(1), match.group(2)
+        tagged = re.search(r"\btag=\"([^\"]*)\"", attrs)
+        name = unescape(tagged.group(1)).strip() if tagged else ""
+        if not name or cid in seen:
+            continue
+        seen.add(cid)
+        rows.append({"cid": cid, "name": name})
+    return rows
+
+
+def primary_theme(concepts: list[dict], catalog: list[dict]) -> dict | None:
+    """题材：这只股票所属同花顺概念里，今日涨幅最高的一个。
+
+    concepts 来自 F10，catalog 是概念榜（含今日涨幅）。
+    对不上今日涨幅榜的概念不参与评选；一个都对不上时返回 None。
+    涨幅相同则保持概念页上的先后。其余题材放在 others，没有涨幅的排在后面。
+    """
+    if not concepts or not catalog:
+        return None
+    by_id: dict[str, dict] = {}
+    by_name: dict[str, dict] = {}
+    for row in catalog:
+        if not isinstance(row, dict):
+            continue
+        pct = row.get("pct")
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+            continue
+        node_id = str(row.get("id") or "")
+        cid = str(row.get("cid") or "")
+        if not cid and node_id.startswith("ths_"):
+            cid = node_id.split("_", 1)[1]
+        name = str(row.get("name") or "").strip()
+        if cid and cid not in by_id:
+            by_id[cid] = row
+        if name and name not in by_name:
+            by_name[name] = row
+    resolved: list[dict] = []
+    seen: set[str] = set()
+    unmatched: list[str] = []
+    for item in concepts:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("cid") or "").strip()
+        name = str(item.get("name") or "").strip()
+        hit = by_id.get(cid) or by_name.get(name)
+        if hit is None:
+            if name:
+                unmatched.append(name)
+            continue
+        concept_id = str(hit.get("id") or (f"ths_{cid}" if cid else ""))
+        concept_name = str(hit.get("name") or name).strip()
+        if not concept_id or not concept_name or concept_id in seen:
+            continue
+        seen.add(concept_id)
+        resolved.append({"id": concept_id, "name": concept_name, "pct": float(hit["pct"])})
+    if not resolved:
+        return None
+    resolved.sort(key=lambda item: item["pct"], reverse=True)
+    primary = resolved[0]
+    others = [{"name": item["name"], "pct": item["pct"]} for item in resolved[1:]]
+    shown = {primary["name"], *(item["name"] for item in others)}
+    for name in unmatched:
+        if name in shown:
+            continue
+        shown.add(name)
+        others.append({"name": name, "pct": None})
+    return {
+        "id": primary["id"],
+        "name": primary["name"],
+        "pct": primary["pct"],
+        "others": others,
+    }
 
 
 def parse_ths_concept_stocks(html: str) -> tuple[list[dict], int]:

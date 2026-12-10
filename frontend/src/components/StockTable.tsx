@@ -38,6 +38,14 @@ function read(row: Stock, key: SortKey): number | string | null {
   return row[key]
 }
 
+function themeTitle(row: Stock): string {
+  const others = row.theme_others || []
+  const shown = others.slice(0, 8).map((item) => (item.pct == null ? item.name : `${item.name} ${pct(item.pct)}`))
+  const more = others.length > shown.length ? ` 等 ${others.length} 个` : ""
+  const head = row.theme_pct == null ? "同花顺概念" : `同花顺概念里今日涨幅最高（${pct(row.theme_pct)}）`
+  return shown.length ? `${head}。其余：${shown.join("、")}${more}` : head
+}
+
 function cell(row: Stock, key: SortKey) {
   if (key === "score") return <ScoreMark adapt={row.adapt} />
   if (key === "pct" || key === "speed") return <span className={`num ${toneClass(row[key])}`}>{pct(row[key])}</span>
@@ -76,6 +84,7 @@ export function StockTable({
   onToggleStar,
   onExplain,
   onSelectLevel3,
+  onSelectTheme,
   backLabel,
   onBackBoard,
   focusCode,
@@ -95,6 +104,7 @@ export function StockTable({
   onToggleStar: (code: string) => void
   onExplain: () => void
   onSelectLevel3?: (id: string, name: string) => void
+  onSelectTheme?: (id: string, name: string) => void
   backLabel?: string | null
   onBackBoard?: () => void
   focusCode?: string | null
@@ -167,7 +177,7 @@ export function StockTable({
   }
 
   const summary = list?.summary
-  const colSpan = columns.length + 3
+  const colSpan = columns.length + 4
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
       {loading && (
@@ -249,7 +259,7 @@ export function StockTable({
         {error ? ` ${error}` : ""}
       </p>
       <div className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
-        <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1080px]" : "min-w-[820px]"}`}>
+        <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1180px]" : "min-w-[920px]"}`}>
           <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
             <tr>
               <th className="font-normal"> </th>
@@ -267,6 +277,9 @@ export function StockTable({
                 title={mode === "strategy" ? "命中策略的申万一级来源板块" : "申万2021三级。对不上的留空，不用当前板块名，也不用涨停池里的二级简称"}
               >
                 {mode === "strategy" ? "来源板块" : "申万三级"}
+              </th>
+              <th className="font-normal" title="同花顺概念里，今日涨幅最高的一个。其余题材见悬停。没有概念时显示—。">
+                题材
               </th>
             </tr>
           </thead>
@@ -319,6 +332,23 @@ export function StockTable({
                     </button>
                   ) : (
                     row.industry_name || "—"
+                  )}
+                </td>
+                <td className="text-muted">
+                  {row.theme_name && row.theme_id && onSelectTheme ? (
+                    <button
+                      type="button"
+                      className="block max-w-[7.5rem] truncate text-left text-paper underline-offset-2 hover:underline"
+                      title={themeTitle(row)}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        onSelectTheme(row.theme_id!, row.theme_name!)
+                      }}
+                    >
+                      {row.theme_name}
+                    </button>
+                  ) : (
+                    <span title={row.theme_name ? themeTitle(row) : undefined}>{row.theme_name || "—"}</span>
                   )}
                 </td>
               </tr>
