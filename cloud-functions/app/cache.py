@@ -59,11 +59,13 @@ class Store:
             if prefer_stale and usable_stale:
                 if task is None:
                     task = asyncio.create_task(self._run(key, ttl, factory, stale, fail_cooldown))
+                    task.add_done_callback(self._discard_task_error)
                     self._inflight[key] = task
                 return item[0], True
 
             if task is None:
                 task = asyncio.create_task(self._run(key, ttl, factory, stale, fail_cooldown))
+                task.add_done_callback(self._discard_task_error)
                 self._inflight[key] = task
 
         try:
@@ -77,6 +79,15 @@ class Store:
                     raise
                 raise UpstreamError("上游", "行情源暂时没有返回") from exc
         return value, False
+
+    @staticmethod
+    def _discard_task_error(task: asyncio.Task) -> None:
+        if task.cancelled():
+            return
+        try:
+            task.exception()
+        except (asyncio.CancelledError, asyncio.InvalidStateError):
+            return
 
     async def _run(
         self,

@@ -53,6 +53,7 @@ export default function App() {
   const stockDataRef = useRef<StockList | null>(null)
   stockDataRef.current = stockData
   const listKey = useRef("")
+  const boardsByKind = useRef<{ industry: Board[]; concept: Board[] }>({ industry: [], concept: [] })
   const hotWide = sideTab === "热榜"
   const onLevel3 = Boolean(selection?.id.startsWith("sw3_"))
   const canReturnFromLevel3 = onLevel3 && Boolean(returnBoard)
@@ -195,18 +196,27 @@ export default function App() {
     let dead = false
     let timer = 0
     let first = true
+    let refills = 0
     const run = async () => {
+      window.clearTimeout(timer)
       if (document.hidden) {
         timer = window.setTimeout(run, 1500)
         return
       }
-      if (first) setBoardsLoading(true)
+      if (first && boardsByKind.current[kind].length === 0) setBoardsLoading(true)
       try {
         const res = await api<{ items: Board[]; source: string }>(`/api/boards?kind=${kind}`)
         if (!dead) {
           const items = res.data.items.filter((item) => item.kind === kind)
+          boardsByKind.current[kind] = items
           setBoards(items)
           setErrors((prev) => ({ ...prev, boards: "" }))
+          const partial = kind === "concept" && items.slice(0, 24).some((item) => item.pct != null && item.up == null)
+          if (partial && refills < 4) {
+            refills += 1
+            timer = window.setTimeout(run, 2500)
+            return
+          }
         }
       } catch (err) {
         if (!dead) setErrors((prev) => ({ ...prev, boards: messageOf(err) }))
@@ -545,8 +555,9 @@ export default function App() {
             onKind={(next) => {
               if (next === kind && !(level2Parent && kind === "industry")) return
               setKind(next)
-              setBoards([])
-              setBoardsLoading(true)
+              const cached = boardsByKind.current[next]
+              setBoards(cached)
+              setBoardsLoading(cached.length === 0)
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")

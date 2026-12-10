@@ -83,6 +83,9 @@ USER_AGENT = (
 THS_HEXIN_JS = Path(__file__).resolve().parent / "ths_hexin_v.js"
 THS_CONCEPT_SOURCE = "同花顺概念"
 THS_CONCEPT_NOTE = "同花顺概念指数涨幅"
+CONCEPT_BOARD_STALE = 6 * 3600
+CONCEPT_QUOTE_TTL = 180
+CONCEPT_SCREEN = 12
 CACHE_DIR = Path(os.environ.get("MUGUREN_CACHE_DIR", "/tmp/muguren-cache"))
 GLOBAL_SNAP_PATH = CACHE_DIR / "global.json"
 GLOBAL_SEED_PATH = Path(__file__).resolve().parent / "data" / "global_seed.json"
@@ -115,13 +118,17 @@ class Hub:
             timeout=httpx.Timeout(8.0),
             headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
             follow_redirects=True,
-            limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
+            limits=httpx.Limits(max_connections=48, max_keepalive_connections=24),
         )
         self.store = Store()
         self.tape = Tape()
         self.em_host: str | None = None
         self.board_meta: dict[str, dict] = {}
         self.sw_members: dict[str, tuple[float, list, bool]] = {}
+        self.ths_plate_quotes: dict[str, tuple[float, dict]] = {}
+        self.ths_leader_pages: dict[str, tuple[float, list]] = {}
+        self.ths_member_tasks: dict[str, asyncio.Task] = {}
+        self.concept_board_gen = 0
         # code -> {"id": "sw3_...", "name": "..."}
         self.sw3_map: dict[str, dict[str, str]] = {}
         self.sw3_by_name: dict[str, str] = {}
@@ -780,52 +787,139 @@ def _write_concept_members_snap(cid: str, rows: list[dict], truncated: bool) -> 
         return
 
 
-async def _ths_concept_members(hub: Hub, cid: str, max_pages: int | None = None) -> tuple[list[dict], bool]:
-    """同花顺概念成分。每页约 10 只；Serverless 默认少翻几页，避免拖垮请求。"""
-    if max_pages is None:
-        max_pages = 3 if _is_serverless() else 8
-    node = f"ths_{cid}"
-    cached = hub.sw_members.get(node)
-    if cached and time.monotonic() - cached[0] < 150:
-        rows, truncated = cached[1], cached[2]
-        fetched_pages = cached[3] if len(cached) > 3 else 1
-        if not truncated or fetched_pages >= max_pages:
-            return rows, truncated
+def _concept_member_page_cap() -> int:
+    return 3 if _is_serverless() else 8
+
+
+def _concept_members_snap_age(cid: str) -> float | None:
+    path = _concept_members_snap_path(cid)
     try:
-        page_rows, total_pages = await _ths_concept_page(hub, cid, 1)
-        rows = list(page_rows)
-        pages = min(total_pages, max_pages)
-        if pages > 1:
-            semaphore = asyncio.Semaphore(2 if _is_serverless() else 3)
+        return max(0.0, time.time() - path.stat().st_mtime)
+    except OSError:
+        return None
 
-            async def load(page: int):
-                async with semaphore:
-                    more, _total = await _ths_concept_page(hub, cid, page)
-                    return more
 
-            extras = await asyncio.gather(*(load(page) for page in range(2, pages + 1)), return_exceptions=True)
-            seen = {row["code"] for row in rows}
-            for batch in extras:
-                if isinstance(batch, Exception):
-                    continue
-                for row in batch:
-                    if row["code"] in seen:
-                        continue
-                    seen.add(row["code"])
-                    rows.append(row)
-        if not rows:
-            raise UpstreamError("同花顺概念", "概念成分是空的")
-        truncated = total_pages > max_pages
-        hub.sw_members[node] = (time.monotonic(), rows, truncated, pages)
-        _write_concept_members_snap(cid, rows, truncated)
+def _members_cache_hit(cached: tuple, max_pages: int) -> tuple[list[dict], bool] | None:
+    if time.monotonic() - cached[0] >= 150:
+        return None
+    rows, truncated = cached[1], cached[2]
+    fetched_pages = cached[3] if len(cached) > 3 else 1
+    if not truncated or fetched_pages >= max_pages:
         return rows, truncated
+    return None
+
+
+async def _load_concept_member_pages(hub: Hub, cid: str, max_pages: int) -> tuple[list[dict], bool, int]:
+    """同一概念的成分页一起拉。先等第 1 页再翻页会多一轮往返。"""
+    semaphore = asyncio.Semaphore(3 if _is_serverless() else 4)
+
+    async def load(page: int):
+        async with semaphore:
+            try:
+                return await _ths_concept_page(hub, cid, page)
+            except UpstreamError:
+                return None
+
+    loaded = await asyncio.gather(*(load(page) for page in range(1, max_pages + 1)))
+    if not loaded or loaded[0] is None:
+        raise UpstreamError("同花顺概念", "概念成分暂时没有返回")
+    total_pages = 1
+    parsed: list[list[dict] | None] = []
+    for item in loaded:
+        if item is None:
+            parsed.append(None)
+            continue
+        page_rows, total = item
+        total_pages = max(total_pages, total)
+        parsed.append(page_rows)
+    rows: list[dict] = []
+    seen: set[str] = set()
+    fetched = 0
+    for page, batch in enumerate(parsed, start=1):
+        if page > total_pages:
+            break
+        if not batch:
+            continue
+        fetched = page
+        for row in batch:
+            code = row.get("code")
+            if not code or code in seen:
+                continue
+            seen.add(code)
+            rows.append(row)
+    if not rows:
+        raise UpstreamError("同花顺概念", "概念成分是空的")
+    truncated = total_pages > max_pages
+    return rows, truncated, fetched or 1
+
+
+async def _refresh_concept_members(hub: Hub, cid: str, max_pages: int) -> tuple[list[dict], bool]:
+    node = f"ths_{cid}"
+    try:
+        rows, truncated, fetched = await _load_concept_member_pages(hub, cid, max_pages)
     except UpstreamError:
         snap = _read_concept_members_snap(cid)
-        if snap:
-            rows, truncated = snap
-            hub.sw_members[node] = (time.monotonic(), rows, truncated, max_pages)
-            return rows, truncated
-        raise
+        if not snap:
+            raise
+        rows, truncated = snap
+        hub.sw_members[node] = (time.monotonic(), rows, truncated, max_pages)
+        return rows, truncated
+    hub.sw_members[node] = (time.monotonic(), rows, truncated, fetched)
+    _write_concept_members_snap(cid, rows, truncated)
+    return rows, truncated
+
+
+def _consume_task_error(task: asyncio.Task) -> None:
+    if task.cancelled():
+        return
+    try:
+        task.exception()
+    except (asyncio.CancelledError, asyncio.InvalidStateError):
+        return
+
+
+def _kick_concept_members(hub: Hub, cid: str, max_pages: int | None = None) -> None:
+    """成分没在有效期内就后台补，不挡住概念榜。"""
+    if max_pages is None:
+        max_pages = _concept_member_page_cap()
+    node = f"ths_{cid}"
+    cached = hub.sw_members.get(node)
+    if cached and _members_cache_hit(cached, max_pages):
+        return
+    task = hub.ths_member_tasks.get(node)
+    if task is not None and not task.done():
+        return
+    task = asyncio.create_task(_refresh_concept_members(hub, cid, max_pages))
+    task.add_done_callback(_consume_task_error)
+    hub.ths_member_tasks[node] = task
+
+
+async def _ths_concept_members(hub: Hub, cid: str, max_pages: int | None = None) -> tuple[list[dict], bool]:
+    """同花顺概念成分。每页约 10 只；有快照就先返回，页与页并行补。"""
+    if max_pages is None:
+        max_pages = _concept_member_page_cap()
+    node = f"ths_{cid}"
+    cached = hub.sw_members.get(node)
+    if cached:
+        hit = _members_cache_hit(cached, max_pages)
+        if hit:
+            return hit
+    snap = _read_concept_members_snap(cid)
+    age = _concept_members_snap_age(cid)
+    if snap and age is not None and age < 150:
+        rows, truncated = snap
+        hub.sw_members[node] = (time.monotonic(), rows, truncated, max_pages)
+        return rows, truncated
+    task = hub.ths_member_tasks.get(node)
+    if snap:
+        if task is None or task.done():
+            _kick_concept_members(hub, cid, max_pages)
+        return snap
+    if task is not None and not task.done():
+        return await task
+    task = asyncio.create_task(_refresh_concept_members(hub, cid, max_pages))
+    hub.ths_member_tasks[node] = task
+    return await task
 
 
 async def _ensure_concept_meta(hub: Hub, node: str) -> None:
@@ -859,9 +953,8 @@ async def _ensure_concept_meta(hub: Hub, node: str) -> None:
     }
 
 
-async def _ths_concept_quote(hub: Hub, platecode: str) -> dict:
-    """同花顺概念指数：涨跌家数在 38/39，总数在 37。"""
-    text = await _request(hub, f"https://d.10jqka.com.cn/v6/realhead/48_{platecode}/last.js", None, 8, "同花顺概念")
+def _concept_quote_from_realhead(text: str) -> dict:
+    """同花顺概念指数：涨跌家数在 38/39，总数在 37。v2/v6 realhead 字段相同。"""
     items = _ths_jsonp(text).get("items") or {}
 
     def num(key: str) -> float | None:
@@ -885,8 +978,131 @@ async def _ths_concept_quote(hub: Hub, platecode: str) -> dict:
     }
 
 
-async def _concept_rows(hub: Hub) -> list[dict]:
-    """同花顺概念。榜单用概念指数涨跌幅和涨跌家数，并补领涨股。"""
+def _apply_ths_concept_quote(row: dict, quote: dict) -> None:
+    if quote.get("pct") is not None:
+        row["pct"] = quote["pct"]
+    for key in ("count", "up", "down", "flat"):
+        if quote.get(key) is not None:
+            row[key] = quote[key]
+
+
+async def _ths_concept_quote(hub: Hub, platecode: str) -> dict:
+    """v2 realhead 与 v6 字段相同，往返更短。v2 失败再退回 v6。"""
+    last: Exception | None = None
+    for url in (
+        f"https://d.10jqka.com.cn/v2/realhead/48_{platecode}/last.js",
+        f"https://d.10jqka.com.cn/v6/realhead/48_{platecode}/last.js",
+    ):
+        try:
+            text = await _request(hub, url, None, 6, "同花顺概念")
+            quote = _concept_quote_from_realhead(text)
+        except UpstreamError as exc:
+            last = exc
+            continue
+        if quote.get("pct") is None and quote.get("up") is None:
+            continue
+        return quote
+    raise last or UpstreamError("同花顺概念", "概念指数没有返回")
+
+
+def _concept_board_snap_path() -> Path:
+    return CACHE_DIR / "concept-boards.json"
+
+
+def _read_concept_board_snap() -> dict | None:
+    try:
+        payload = json.loads(_concept_board_snap_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or len(items) < 40:
+        return None
+    return payload
+
+
+def _write_concept_board_snap(payload: dict) -> None:
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or len(items) < 40:
+        return
+    cleaned = []
+    for row in items:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        cleaned.append({key: value for key, value in row.items() if key != "_sample_codes"})
+    body = {"kind": "concept", "source": payload.get("source") or THS_CONCEPT_SOURCE, "items": cleaned}
+    path = _concept_board_snap_path()
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return
+
+
+def _seed_concept_board(hub: Hub) -> None:
+    snap = _read_concept_board_snap()
+    if snap:
+        hub.store.seed_stale("boards-concept", snap, stale=CONCEPT_BOARD_STALE)
+
+
+def _concept_board_prior(hub: Hub) -> bool:
+    item = hub.store._data.get("boards-concept")
+    if item and item[2] > time.monotonic():
+        return True
+    return _read_concept_board_snap() is not None
+
+
+def _concept_cid(row: dict) -> str:
+    cid = str(row.get("cid") or "")
+    if cid:
+        return cid
+    node = str(row.get("id") or "")
+    if node.startswith("ths_"):
+        return node.split("_", 1)[1]
+    return ""
+
+
+def _apply_concept_leader(row: dict, stocks: list[dict]) -> None:
+    if not stocks:
+        return
+    leader = max(
+        (item for item in stocks if item.get("pct") is not None),
+        key=lambda item: item["pct"],
+        default=stocks[0],
+    )
+    row["leader_code"] = leader.get("code")
+    row["leader_name"] = leader.get("name")
+    row["leader_pct"] = leader.get("pct")
+    row["_sample_codes"] = [item["code"] for item in stocks if item.get("code")]
+
+
+def _apply_concept_limits(rows: list[dict], pools: dict | None) -> None:
+    if not pools:
+        for row in rows:
+            row.pop("_sample_codes", None)
+        return
+    zt = {item["code"] for item in pools["zt"]["rows"]}
+    zb = {item["code"] for item in pools["zb"]["rows"]}
+    dt = {item["code"] for item in pools["dt"]["rows"]}
+    for row in rows:
+        raw = row.pop("_sample_codes", None)
+        if not raw:
+            row.setdefault("limit_up", None)
+            row.setdefault("broken", None)
+            row.setdefault("limit_down", None)
+            continue
+        codes = set(raw)
+        row["limit_up"] = len(codes & zt)
+        row["broken"] = len(codes & zb)
+        row["limit_down"] = len(codes & dt)
+
+
+def _sort_concept_items(items: list[dict]) -> None:
+    items.sort(key=lambda item: item["pct"] if item.get("pct") is not None else -999, reverse=True)
+
+
+async def _load_concept_index(hub: Hub) -> list[dict]:
     html = await _ths_ajax(
         hub,
         "https://q.10jqka.com.cn/gn/index/field/199112/sort/desc/page/1/ajax/1/",
@@ -896,99 +1112,184 @@ async def _concept_rows(hub: Hub) -> list[dict]:
         rows = parse_ths_gn_section(html)
     except ValueError as exc:
         raise UpstreamError("同花顺概念", str(exc)) from exc
-    quote_sem = asyncio.Semaphore(10)
+    return rows
 
-    async def fill_quote(row: dict):
+
+def _pack_boards(hub: Hub, kind: str, source: str, rows: list[dict], active: bool) -> dict:
+    cleaned = []
+    for row in rows:
+        if row.get("pct") is None or not row.get("id"):
+            continue
+        hub.tape.record_board(row["id"], row["pct"], active)
+        speed = hub.tape.board_speed(row["id"], active)
+        cleaned.append({**_blank_board_counts(), **row, "speed": speed})
+        _remember_board(hub, cleaned[-1])
+    cleaned.sort(key=lambda item: item["pct"], reverse=True)
+    return {"kind": kind, "source": source, "items": cleaned}
+
+
+async def _concept_pools(hub: Hub) -> dict | None:
+    try:
+        return await get_pools(hub)
+    except Exception:
+        return None
+
+
+def _stamp_concept_limits(items: list[dict], pools: dict | None, hub: Hub) -> None:
+    _apply_concept_limits(items, pools)
+    for row in items:
+        _remember_board(hub, row)
+
+
+async def _write_concept_snap_after(hub: Hub, tail: asyncio.Task, payload: dict, gen: int) -> None:
+    try:
+        await tail
+    except Exception:
+        return
+    if hub.concept_board_gen != gen:
+        return
+    _write_concept_board_snap(payload)
+
+
+async def _enrich_concept_items(hub: Hub, items: list[dict], *, full: bool) -> asyncio.Task | None:
+    """补涨跌家数和领涨。冷启动只等一屏，其余在同一份榜单上补完。"""
+    serverless = _is_serverless()
+    leader_n = 20 if serverless else 40
+    quote_sem = asyncio.Semaphore(12 if serverless else 16)
+    leader_sem = asyncio.Semaphore(6)
+    note = (
+        THS_CONCEPT_NOTE
+        + f"；涨跌家数来自概念指数；领涨与抽样涨停只补涨幅靠前约 {leader_n} 个概念"
+    )
+    for row in items:
+        row["source"] = THS_CONCEPT_SOURCE
+        row["standard"] = THS_CONCEPT_SOURCE
+        row["stat_note"] = note
+    _sort_concept_items(items)
+    hub.ths_concepts = items
+    if items:
+        top_cid = _concept_cid(items[0])
+        if top_cid:
+            _kick_concept_members(hub, top_cid)
+    pools_task = asyncio.create_task(_concept_pools(hub))
+
+    async def apply_pools() -> None:
+        _stamp_concept_limits(items, await pools_task, hub)
+        _sort_concept_items(items)
+
+    async def quote_one(row: dict) -> None:
+        plate = str(row.get("platecode") or "")
+        if not plate:
+            return
+        hit = hub.ths_plate_quotes.get(plate)
+        if hit and time.monotonic() - hit[0] < CONCEPT_QUOTE_TTL:
+            _apply_ths_concept_quote(row, hit[1])
+            return
         async with quote_sem:
-            platecode = str(row.get("platecode") or "")
-            if not platecode:
+            hit = hub.ths_plate_quotes.get(plate)
+            if hit and time.monotonic() - hit[0] < CONCEPT_QUOTE_TTL:
+                _apply_ths_concept_quote(row, hit[1])
                 return
             try:
-                quote = await _ths_concept_quote(hub, platecode)
-            except UpstreamError:
+                quote = await _ths_concept_quote(hub, plate)
+            except Exception:
                 return
-            if quote.get("pct") is not None:
-                row["pct"] = quote["pct"]
-            for key in ("count", "up", "down", "flat"):
-                if quote.get(key) is not None:
-                    row[key] = quote[key]
+            hub.ths_plate_quotes[plate] = (time.monotonic(), quote)
+            _apply_ths_concept_quote(row, quote)
 
-    await asyncio.gather(*(fill_quote(row) for row in rows))
-    ranked = sorted(
-        [row for row in rows if row.get("pct") is not None],
-        key=lambda item: item["pct"],
-        reverse=True,
-    )
-    serverless = _is_serverless()
-    leader_sem = asyncio.Semaphore(2 if serverless else 3)
-
-    async def fill_leader(row: dict):
+    async def leader_one(row: dict) -> None:
+        cid = _concept_cid(row)
+        if not cid:
+            return
+        hit = hub.ths_leader_pages.get(cid)
+        if hit and time.monotonic() - hit[0] < 150:
+            _apply_concept_leader(row, hit[1])
+            return
         async with leader_sem:
-            cid = str(row.get("cid") or "")
-            if not cid:
+            hit = hub.ths_leader_pages.get(cid)
+            if hit and time.monotonic() - hit[0] < 150:
+                _apply_concept_leader(row, hit[1])
                 return
             stocks: list[dict] = []
             for attempt in range(2):
                 try:
                     stocks, _total = await _ths_concept_page(hub, cid, 1)
                     break
-                except UpstreamError:
+                except Exception:
                     if attempt == 0:
-                        await asyncio.sleep(0.35)
+                        await asyncio.sleep(0.2)
                         continue
                     return
             if not stocks:
                 return
-            leader = max(
-                (item for item in stocks if item.get("pct") is not None),
-                key=lambda item: item["pct"],
-                default=stocks[0],
-            )
-            row["leader_code"] = leader.get("code")
-            row["leader_name"] = leader.get("name")
-            row["leader_pct"] = leader.get("pct")
-            row["_sample_codes"] = [item["code"] for item in stocks if item.get("code")]
+            hub.ths_leader_pages[cid] = (time.monotonic(), stocks)
+            _apply_concept_leader(row, stocks)
 
-    # 领涨和抽样涨停只补涨幅靠前一批；同花顺成分页容易限流，并发不宜过高。
-    leader_n = 20 if serverless else 40
-    await asyncio.sleep(0.2)
-    try:
-        await asyncio.gather(*(fill_leader(row) for row in ranked[:leader_n]))
-    except Exception:
-        # 榜单指数已有，领涨缺失时仍返回概念表
-        pass
-    # 涨停池与领涨抽样并行准备，概念榜也要能填涨停/炸板/跌停。
-    pools = None
-    try:
-        pools = await get_pools(hub)
-    except UpstreamError:
-        pools = None
-    if pools:
-        zt = {item["code"] for item in pools["zt"]["rows"]}
-        zb = {item["code"] for item in pools["zb"]["rows"]}
-        dt = {item["code"] for item in pools["dt"]["rows"]}
-        for row in ranked:
-            codes = set(row.pop("_sample_codes", []) or [])
-            if codes:
-                row["limit_up"] = len(codes & zt)
-                row["broken"] = len(codes & zb)
-                row["limit_down"] = len(codes & dt)
-            else:
-                row.setdefault("limit_up", None)
-                row.setdefault("broken", None)
-                row.setdefault("limit_down", None)
-    else:
-        for row in ranked:
-            row.pop("_sample_codes", None)
-    hub.ths_concepts = ranked
-    for row in ranked:
-        row["source"] = THS_CONCEPT_SOURCE
-        row["standard"] = THS_CONCEPT_SOURCE
-        row["stat_note"] = (
-            THS_CONCEPT_NOTE
-            + f"；涨跌家数来自概念指数；领涨与抽样涨停只补涨幅靠前约 {leader_n} 个概念"
+    pending_quotes: list[dict] = []
+    for row in items:
+        plate = str(row.get("platecode") or "")
+        hit = hub.ths_plate_quotes.get(plate) if plate else None
+        if hit and time.monotonic() - hit[0] < CONCEPT_QUOTE_TTL:
+            _apply_ths_concept_quote(row, hit[1])
+        elif plate:
+            pending_quotes.append(row)
+    leader_rows = items[:leader_n]
+    pending_leaders: list[dict] = []
+    for row in leader_rows:
+        cid = _concept_cid(row)
+        hit = hub.ths_leader_pages.get(cid) if cid else None
+        if hit and time.monotonic() - hit[0] < 150:
+            _apply_concept_leader(row, hit[1])
+        elif cid:
+            pending_leaders.append(row)
+
+    if full or len(pending_quotes) <= CONCEPT_SCREEN:
+        await asyncio.gather(
+            *(quote_one(row) for row in pending_quotes),
+            *(leader_one(row) for row in pending_leaders),
         )
-    return ranked
+        await apply_pools()
+        return None
+
+    # 冷启动只等涨幅靠前一屏的涨跌家数。领涨页经常被同花顺拖住，没赶上的留在后台补。
+    screen_ids = {id(row) for row in items[:CONCEPT_SCREEN]}
+    screen_quotes = [asyncio.create_task(quote_one(row)) for row in pending_quotes if id(row) in screen_ids]
+    screen_leaders = [asyncio.create_task(leader_one(row)) for row in pending_leaders if id(row) in screen_ids]
+    if screen_quotes:
+        await asyncio.wait(screen_quotes, timeout=3)
+    if screen_leaders:
+        await asyncio.wait(screen_leaders, timeout=0.8)
+    if pools_task.done():
+        await apply_pools()
+    rest = [asyncio.create_task(quote_one(row)) for row in pending_quotes if id(row) not in screen_ids]
+    rest += [asyncio.create_task(leader_one(row)) for row in pending_leaders if id(row) not in screen_ids]
+    rest += [task for task in screen_quotes + screen_leaders if not task.done()]
+    if not rest and pools_task.done():
+        return None
+
+    async def finish() -> None:
+        if rest:
+            await asyncio.gather(*rest, return_exceptions=True)
+        await apply_pools()
+
+    return asyncio.create_task(finish())
+
+
+async def _concept_board_payload(hub: Hub, info: dict) -> dict:
+    """概念榜。已有快照时等完整刷新再替换；没有快照时先返回一屏。"""
+    hub.concept_board_gen += 1
+    gen = hub.concept_board_gen
+    rows = await _load_concept_index(hub)
+    payload = _pack_boards(hub, "concept", THS_CONCEPT_SOURCE, rows, info["active"])
+    items = payload["items"]
+    tail = await _enrich_concept_items(hub, items, full=_concept_board_prior(hub))
+    if hub.concept_board_gen != gen:
+        return payload
+    # 先落一份能打开的榜。后台把涨跌家数补齐后再覆盖。
+    _write_concept_board_snap(payload)
+    if tail is not None:
+        asyncio.create_task(_write_concept_snap_after(hub, tail, payload, gen))
+    return payload
 
 
 async def _concept_search_index(hub: Hub) -> list[dict]:
@@ -1023,33 +1324,24 @@ async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[di
         raise UpstreamError("参数", "申万一级编号不正确")
 
     async def factory():
-        if kind == "industry" and parent:
+        if kind == "concept":
+            return await _concept_board_payload(hub, info)
+        if parent:
             rows = await _shenwan_level2_rows(hub, parent)
             source = SHENWAN_LEVEL2_SOURCE
-        elif kind == "industry":
+        else:
             rows = await _shenwan_industry_rows(hub)
             source = SHENWAN_LEVEL1_SOURCE
-        else:
-            rows = await _concept_rows(hub)
-            source = THS_CONCEPT_SOURCE
-        active = info["active"]
-        cleaned = []
-        for row in rows:
-            if row.get("pct") is None or not row.get("id"):
-                continue
-            hub.tape.record_board(row["id"], row["pct"], active)
-            speed = hub.tape.board_speed(row["id"], active)
-            cleaned.append({**_blank_board_counts(), **row, "speed": speed})
-            _remember_board(hub, cleaned[-1])
-        cleaned.sort(key=lambda item: item["pct"], reverse=True)
-        return {"kind": kind, "source": source, "items": cleaned}
+        return _pack_boards(hub, kind, source, rows, info["active"])
 
     if kind == "industry":
         ttl = 90 if info["active"] else 300
         stale = 1800
     else:
         ttl = 90 if info["active"] else 300
-        stale = 1200
+        # 概念榜刷新要打两百多次上游。过期后先回上次的榜，不要让打开概念的请求卡住。
+        stale = CONCEPT_BOARD_STALE
+        _seed_concept_board(hub)
     cache_key = f"boards-sw2-{parent}" if parent else f"boards-{kind}"
     return await hub.store.fetch(cache_key, ttl, factory, stale=stale, fail_cooldown=20, prefer_stale=True)
 
@@ -2468,9 +2760,18 @@ async def warm_loop(hub: Hub) -> None:
                 get_indices(hub),
                 get_breadth(hub),
                 get_boards(hub, "industry"),
+                get_boards(hub, "concept"),
                 get_limits(hub),
                 return_exceptions=True,
             )
+            try:
+                concept, _concept_stale = await get_boards(hub, "concept")
+                top = (concept.get("items") or [None])[0]
+                top_id = top.get("id") if isinstance(top, dict) else None
+                if top_id:
+                    await get_stock_list(hub, node=top_id, codes=None, scope="board")
+            except UpstreamError:
+                pass
             node = hub.warm_node
             if not node:
                 try:
