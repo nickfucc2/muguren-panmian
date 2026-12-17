@@ -167,6 +167,28 @@ def test_limit_pool_price_and_clock():
     assert board_text(row) == "3天3板"
 
 
+def test_limit_down_without_fbt_uses_last_time():
+    parsed = parse_limit_pool({
+        "data": {
+            "tc": 1,
+            "qdate": 20261217,
+            "pool": [{
+                "c": "000926",
+                "n": "福星股份",
+                "p": 3200,
+                "zdp": -10.28,
+                "lbt": 101936,
+                "fund": 3512755,
+                "hybk": "房地产开",
+            }],
+        }
+    }, "dt")
+    row = parsed["rows"][0]
+    assert row["first_time"] == "10:19:36"
+    assert row["last_time"] == "10:19:36"
+    assert parsed["total"] == 1
+
+
 def test_flow_ratio_is_percent():
     rows = parse_flow_rows([{
         "category": "gn_zjtx",
