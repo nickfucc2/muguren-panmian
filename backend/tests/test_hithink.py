@@ -251,8 +251,10 @@ def test_limit_down_request_uses_lbt_sort():
     assert dt["rows"]
 
 
-def test_concept_members_prefer_hithink_and_cache():
+def test_concept_members_prefer_hithink_and_cache(tmp_path, monkeypatch):
     import app.market as market
+
+    monkeypatch.setattr(market, "CACHE_DIR", tmp_path)
 
     calls = {"n": 0, "params": None}
 
@@ -303,8 +305,10 @@ def test_concept_members_prefer_hithink_and_cache():
     assert [row["code"] for row in third] == ["600000", "000001"]
 
 
-def test_concept_without_platecode_maps_wifi_name():
+def test_concept_without_platecode_maps_wifi_name(tmp_path, monkeypatch):
     import app.market as market
+
+    monkeypatch.setattr(market, "CACHE_DIR", tmp_path)
 
     async def fake_search(hub):
         return [{"id": "ths_309999", "cid": "309999", "platecode": "", "name": "WiFi 6"}]
@@ -339,8 +343,10 @@ def test_concept_without_platecode_maps_wifi_name():
     assert rows[0]["name"] == "某股份"
 
 
-def test_concept_members_without_key_or_on_failure_use_web():
+def test_concept_members_without_key_or_on_failure_use_web(tmp_path, monkeypatch):
     import app.market as market
+
+    monkeypatch.setattr(market, "CACHE_DIR", tmp_path)
 
     async def fake_page(hub, cid, page=1):
         return [{"code": "600000", "name": "浦发银行", "pct": 3.2}], 1
@@ -383,8 +389,10 @@ def test_concept_members_without_key_or_on_failure_use_web():
     assert origin == "web"
 
 
-def test_fresh_web_cache_does_not_block_official_constituents():
+def test_fresh_web_cache_does_not_block_official_constituents(tmp_path, monkeypatch):
     import app.market as market
+
+    monkeypatch.setattr(market, "CACHE_DIR", tmp_path)
 
     calls = {"web": 0}
 
