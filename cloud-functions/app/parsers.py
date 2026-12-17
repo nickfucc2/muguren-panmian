@@ -312,6 +312,14 @@ def parse_fenbu(payload: dict) -> dict:
     }
 
 
+def _pool_first_time(item: dict, kind: str) -> str | None:
+    """跌停池没有 fbt，列表上的时间用最后跌停时间 lbt。"""
+    first = fmt_hms(item.get("fbt"))
+    if first or kind != "dt":
+        return first
+    return fmt_hms(item.get("lbt"))
+
+
 def _pool_row(item: dict, kind: str) -> dict:
     code = norm_code(item.get("c"))
     stat = item.get("zttj") or {}
@@ -324,7 +332,7 @@ def _pool_row(item: dict, kind: str) -> dict:
         "float_mv": fnum(item.get("ltsz")),
         "turnover": fnum(item.get("hs")),
         "boards": None if item.get("lbc") is None else int(item.get("lbc") or 0),
-        "first_time": fmt_hms(item.get("fbt")),
+        "first_time": _pool_first_time(item, kind),
         "last_time": fmt_hms(item.get("lbt")),
         "seal": fnum(item.get("fund")),
         "broken": None if item.get("zbc") is None else int(item.get("zbc") or 0),
