@@ -13,6 +13,33 @@ import httpx
 
 from app.cache import Store, UpstreamError
 from app.clock import session_info, ttl_for
+from app.hithink import (
+    CATALOG_PATH,
+    CATALOG_STALE,
+    CATALOG_TTL,
+    CONSTITUENTS_PATH,
+    FAIL_COOLDOWN,
+    HOT_PATH,
+    HOT_STALE,
+    HOT_TTL,
+    LHB_PATH,
+    LHB_STALE,
+    LHB_TTL,
+    MEMBERS_STALE,
+    MEMBERS_TTL,
+    concept_catalog_params,
+    concept_constituent_params,
+    concept_member_rows,
+    dragon_tiger_rows,
+    hithink_api_key,
+    hithink_get,
+    hot_stock_items,
+    hot_stock_params,
+    index_catalog_rows,
+    lhb_params,
+    merge_lhb_reasons,
+    resolve_concept_thscode,
+)
 from app.parsers import (
     board_text,
     downsample,
@@ -37,6 +64,8 @@ from app.parsers import (
     parse_tencent_quotes,
     parse_ths_concept_stocks,
     parse_ths_gn_section,
+    parse_ths_stock_concepts,
+    primary_theme,
     dedupe_moves,
     limit_review_tables,
     move_strength,
@@ -86,6 +115,9 @@ THS_CONCEPT_NOTE = "同花顺概念指数涨幅"
 CONCEPT_BOARD_STALE = 6 * 3600
 CONCEPT_QUOTE_TTL = 180
 CONCEPT_SCREEN = 12
+THEME_MEMBER_TTL = 6 * 3600
+THEME_FAIL_COOLDOWN = 50
+THEME_FETCH_CONCURRENCY = 4
 CACHE_DIR = Path(os.environ.get("MUGUREN_CACHE_DIR", "/tmp/muguren-cache"))
 GLOBAL_SNAP_PATH = CACHE_DIR / "global.json"
 GLOBAL_SEED_PATH = Path(__file__).resolve().parent / "data" / "global_seed.json"
@@ -137,6 +169,14 @@ class Hub:
         self.ths_history: dict[str, tuple[float, list, list]] = {}
         self.ths_hexin: tuple[float, str] | None = None
         self.ths_concepts: list[dict] = []
+        # ths_{cid} -> "hithink" | "web"。官方成分按代码返回，展示前要按涨幅重排。
+        self.member_origin: dict[str, str] = {}
+        # code -> (fetched_at monotonic, [{cid, name}])。题材归属变化慢，涨幅另按概念榜现算。
+        self.theme_members: dict[str, tuple[float, list]] = {}
+        self.theme_tasks: dict[str, asyncio.Task] = {}
+        self.theme_fail_until: dict[str, float] = {}
+        self.theme_disk_loaded = False
+        self.theme_sem: asyncio.Semaphore | None = None
         self.warm_node: str | None = None
         self._warm_task: asyncio.Task | None = None
         self._warm_stop = asyncio.Event()
@@ -428,6 +468,17 @@ async def _pool_date(hub: Hub) -> str:
     return session_info()["now"][:10].replace("-", "")
 
 
+def _pool_sort(kind: str) -> str:
+    """涨停、炸板按首次封板时间。跌停记录没有 fbt。
+
+    2026-12-17 核对：跌停 sort=fbt:asc 时 tc 有数、pool 为空；lbt:asc 和 fund:asc 都能拿全。
+    炸板改用 lbt:asc 或 fund:asc 反而变成空列表，所以只改跌停，并按最后跌停时间排。
+    """
+    if kind == "dt":
+        return "lbt:asc"
+    return "fbt:asc"
+
+
 async def _zt(hub: Hub, kind: str, path: str) -> dict:
     info = session_info()
     trade_date = await _pool_date(hub)
@@ -441,7 +492,7 @@ async def _zt(hub: Hub, kind: str, path: str) -> dict:
                 "dpt": "wz.ztzt",
                 "Pageindex": 0,
                 "pagesize": 500,
-                "sort": "fbt:asc",
+                "sort": _pool_sort(kind),
                 "date": trade_date,
             },
             8,
@@ -456,6 +507,7 @@ async def _zt(hub: Hub, kind: str, path: str) -> dict:
 
 
 async def get_pools(hub: Hub) -> dict:
+    # 不把官方涨停/炸板/跌停池当备用：它把 ST 算进总数，又没有行业，家数和分类会对不上东财。
     zt = await _zt(hub, "zt", "/getTopicZTPool")
     zb = await _zt(hub, "zb", "/getTopicZBPool")
     dt = await _zt(hub, "dt", "/getTopicDTPool")
@@ -761,7 +813,7 @@ def _concept_members_snap_path(cid: str) -> Path:
     return CACHE_DIR / f"concept-members-{cid}.json"
 
 
-def _read_concept_members_snap(cid: str) -> tuple[list[dict], bool] | None:
+def _read_concept_members_snap(cid: str) -> tuple[list[dict], bool, str] | None:
     path = _concept_members_snap_path(cid)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -770,21 +822,103 @@ def _read_concept_members_snap(cid: str) -> tuple[list[dict], bool] | None:
     rows = payload.get("rows") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not rows:
         return None
-    return rows, bool(payload.get("truncated"))
+    origin = str(payload.get("origin") or "web")
+    if origin not in {"web", "hithink"}:
+        origin = "web"
+    return rows, bool(payload.get("truncated")), origin
 
 
-def _write_concept_members_snap(cid: str, rows: list[dict], truncated: bool) -> None:
+def _write_concept_members_snap(cid: str, rows: list[dict], truncated: bool, origin: str = "web") -> None:
     path = _concept_members_snap_path(cid)
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
         tmp.write_text(
-            json.dumps({"rows": rows, "truncated": truncated}, ensure_ascii=False),
+            json.dumps({"rows": rows, "truncated": truncated, "origin": origin}, ensure_ascii=False),
             encoding="utf-8",
         )
         tmp.replace(path)
     except OSError:
         return
+
+
+def _remember_concept_members(hub: Hub, node: str, rows: list[dict], truncated: bool, pages: int, origin: str) -> None:
+    hub.sw_members[node] = (time.monotonic(), rows, truncated, pages)
+    hub.member_origin[node] = origin
+
+
+async def _concept_ref(hub: Hub, cid: str) -> dict:
+    """站内概念的 cid、名称和 platecode。成分接口要用 platecode，不能用 cid。"""
+    node = f"ths_{cid}"
+    found = {"cid": cid, "name": "", "platecode": ""}
+    meta_name = str((hub.board_meta.get(node) or {}).get("name") or "").strip()
+    if meta_name and meta_name != node:
+        found["name"] = meta_name
+
+    def absorb(rows) -> bool:
+        for row in rows or []:
+            if str(row.get("cid") or "") != cid and row.get("id") != node:
+                continue
+            plate = str(row.get("platecode") or "").strip()
+            name = str(row.get("name") or "").strip()
+            if plate:
+                found["platecode"] = plate
+            if name and name != node:
+                found["name"] = name
+            if found["platecode"] and found["name"]:
+                return True
+        return False
+
+    if absorb(hub.ths_concepts):
+        return found
+    try:
+        absorb(await _concept_search_index(hub))
+    except UpstreamError:
+        pass
+    return found
+
+
+async def _hithink_concept_catalog(hub: Hub) -> list[dict]:
+    async def factory():
+        data = await hithink_get(hub.http, CATALOG_PATH, concept_catalog_params())
+        rows = index_catalog_rows(data)
+        if len(rows) < 40:
+            raise UpstreamError("同花顺官方", "概念目录不完整")
+        return rows
+
+    data, _stale = await hub.store.fetch(
+        "hithink-ths-concept-catalog",
+        CATALOG_TTL,
+        factory,
+        stale=CATALOG_STALE,
+        fail_cooldown=FAIL_COOLDOWN,
+    )
+    return data
+
+
+async def _hithink_concept_member_rows(hub: Hub, cid: str) -> list[dict]:
+    ref = await _concept_ref(hub, cid)
+    plate = str(ref.get("platecode") or "")
+    catalog = None if plate.isdigit() else await _hithink_concept_catalog(hub)
+    thscode = resolve_concept_thscode(plate, ref.get("name"), catalog)
+    if not thscode:
+        raise UpstreamError("同花顺官方", "对不上概念代码")
+
+    async def factory():
+        data = await hithink_get(hub.http, CONSTITUENTS_PATH, concept_constituent_params(thscode))
+        rows = concept_member_rows(data)
+        if not rows:
+            raise UpstreamError("同花顺官方", "概念成分是空的")
+        return rows
+
+    data, _stale = await hub.store.fetch(
+        f"hithink-concept-members:{thscode}",
+        MEMBERS_TTL,
+        factory,
+        stale=MEMBERS_STALE,
+        fail_cooldown=FAIL_COOLDOWN,
+    )
+    return data
 
 
 def _concept_member_page_cap() -> int:
@@ -799,8 +933,11 @@ def _concept_members_snap_age(cid: str) -> float | None:
         return None
 
 
-def _members_cache_hit(cached: tuple, max_pages: int) -> tuple[list[dict], bool] | None:
+def _members_cache_hit(hub: Hub, node: str, cached: tuple, max_pages: int) -> tuple[list[dict], bool] | None:
     if time.monotonic() - cached[0] >= 150:
+        return None
+    # 网页缓存往往被页数截断。有官方密钥时不能把它当成已经拉全。
+    if hithink_api_key() and hub.member_origin.get(node) != "hithink":
         return None
     rows, truncated = cached[1], cached[2]
     fetched_pages = cached[3] if len(cached) > 3 else 1
@@ -853,19 +990,34 @@ async def _load_concept_member_pages(hub: Hub, cid: str, max_pages: int) -> tupl
     return rows, truncated, fetched or 1
 
 
-async def _refresh_concept_members(hub: Hub, cid: str, max_pages: int) -> tuple[list[dict], bool]:
+async def _refresh_concept_members(
+    hub: Hub,
+    cid: str,
+    max_pages: int,
+    fresh_web: tuple[list[dict], bool] | None = None,
+) -> tuple[list[dict], bool]:
     node = f"ths_{cid}"
+    if hithink_api_key():
+        try:
+            rows = await _hithink_concept_member_rows(hub, cid)
+            _remember_concept_members(hub, node, rows, False, 1, "hithink")
+            _write_concept_members_snap(cid, rows, False, "hithink")
+            return rows, False
+        except UpstreamError:
+            if fresh_web:
+                hub.member_origin.setdefault(node, "web")
+                return fresh_web
     try:
         rows, truncated, fetched = await _load_concept_member_pages(hub, cid, max_pages)
     except UpstreamError:
         snap = _read_concept_members_snap(cid)
         if not snap:
             raise
-        rows, truncated = snap
-        hub.sw_members[node] = (time.monotonic(), rows, truncated, max_pages)
+        rows, truncated, origin = snap
+        _remember_concept_members(hub, node, rows, truncated, max_pages, origin)
         return rows, truncated
-    hub.sw_members[node] = (time.monotonic(), rows, truncated, fetched)
-    _write_concept_members_snap(cid, rows, truncated)
+    _remember_concept_members(hub, node, rows, truncated, fetched, "web")
+    _write_concept_members_snap(cid, rows, truncated, "web")
     return rows, truncated
 
 
@@ -878,46 +1030,65 @@ def _consume_task_error(task: asyncio.Task) -> None:
         return
 
 
-def _kick_concept_members(hub: Hub, cid: str, max_pages: int | None = None) -> None:
+def _kick_concept_members(
+    hub: Hub,
+    cid: str,
+    max_pages: int | None = None,
+    fresh_web: tuple[list[dict], bool] | None = None,
+) -> None:
     """成分没在有效期内就后台补，不挡住概念榜。"""
     if max_pages is None:
         max_pages = _concept_member_page_cap()
     node = f"ths_{cid}"
     cached = hub.sw_members.get(node)
-    if cached and _members_cache_hit(cached, max_pages):
+    if cached and _members_cache_hit(hub, node, cached, max_pages):
         return
     task = hub.ths_member_tasks.get(node)
     if task is not None and not task.done():
         return
-    task = asyncio.create_task(_refresh_concept_members(hub, cid, max_pages))
+    task = asyncio.create_task(_refresh_concept_members(hub, cid, max_pages, fresh_web))
     task.add_done_callback(_consume_task_error)
     hub.ths_member_tasks[node] = task
 
 
+def _snap_serves_now(snap: tuple[list[dict], bool, str]) -> bool:
+    """快照只能代替同一种来源：有密钥用官方成分，没密钥用网页成分。"""
+    _rows, _truncated, origin = snap
+    if hithink_api_key():
+        return origin == "hithink"
+    return origin == "web"
+
+
 async def _ths_concept_members(hub: Hub, cid: str, max_pages: int | None = None) -> tuple[list[dict], bool]:
-    """同花顺概念成分。每页约 10 只；有快照就先返回，页与页并行补。"""
+    """同花顺概念成分。有官方密钥时用完整成分；否则并行翻网页，有快照就先返回。"""
     if max_pages is None:
         max_pages = _concept_member_page_cap()
     node = f"ths_{cid}"
     cached = hub.sw_members.get(node)
-    if cached:
-        hit = _members_cache_hit(cached, max_pages)
+    fresh_web = None
+    if cached and time.monotonic() - cached[0] < 150:
+        hit = _members_cache_hit(hub, node, cached, max_pages)
         if hit:
+            hub.member_origin.setdefault(node, "web")
             return hit
+        rows, truncated = cached[1], cached[2]
+        fetched_pages = cached[3] if len(cached) > 3 else 1
+        if (not truncated or fetched_pages >= max_pages) and hub.member_origin.get(node) != "hithink":
+            fresh_web = (rows, truncated)
     snap = _read_concept_members_snap(cid)
     age = _concept_members_snap_age(cid)
-    if snap and age is not None and age < 150:
-        rows, truncated = snap
-        hub.sw_members[node] = (time.monotonic(), rows, truncated, max_pages)
+    if snap and _snap_serves_now(snap) and fresh_web is None:
+        rows, truncated, origin = snap
+        if age is not None and age < 150:
+            _remember_concept_members(hub, node, rows, truncated, max_pages, origin)
+            return rows, truncated
+        _kick_concept_members(hub, cid, max_pages)
         return rows, truncated
     task = hub.ths_member_tasks.get(node)
-    if snap:
-        if task is None or task.done():
-            _kick_concept_members(hub, cid, max_pages)
-        return snap
-    if task is not None and not task.done():
+    if task is not None and not task.done() and fresh_web is None:
         return await task
-    task = asyncio.create_task(_refresh_concept_members(hub, cid, max_pages))
+    task = asyncio.create_task(_refresh_concept_members(hub, cid, max_pages, fresh_web))
+    task.add_done_callback(_consume_task_error)
     hub.ths_member_tasks[node] = task
     return await task
 
@@ -1314,6 +1485,228 @@ async def _concept_search_index(hub: Hub) -> list[dict]:
     return data
 
 
+def _theme_disk_path() -> Path:
+    return CACHE_DIR / "ths-stock-concepts.json"
+
+
+def _load_theme_disk(hub: Hub) -> None:
+    if hub.theme_disk_loaded:
+        return
+    hub.theme_disk_loaded = True
+    try:
+        payload = json.loads(_theme_disk_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    codes = payload.get("codes") if isinstance(payload, dict) else None
+    if not isinstance(codes, dict):
+        return
+    now_wall = time.time()
+    now_mono = time.monotonic()
+    for code, item in codes.items():
+        if not (isinstance(code, str) and CODE_RE.fullmatch(code) and isinstance(item, dict)):
+            continue
+        saved = item.get("at")
+        concepts = item.get("concepts")
+        if not isinstance(saved, (int, float)) or not isinstance(concepts, list):
+            continue
+        age = now_wall - float(saved)
+        if age < 0 or age > THEME_MEMBER_TTL or code in hub.theme_members:
+            continue
+        hub.theme_members[code] = (now_mono - age, concepts)
+
+
+def _write_theme_disk(hub: Hub) -> None:
+    now_mono = time.monotonic()
+    now_wall = time.time()
+    codes: dict[str, dict] = {}
+    for code, (stamp, concepts) in hub.theme_members.items():
+        age = now_mono - stamp
+        if age > THEME_MEMBER_TTL or not isinstance(concepts, list):
+            continue
+        codes[code] = {"at": now_wall - age, "concepts": concepts}
+    path = _theme_disk_path()
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"codes": codes}, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return
+
+
+def _theme_semaphore(hub: Hub) -> asyncio.Semaphore:
+    if hub.theme_sem is None:
+        hub.theme_sem = asyncio.Semaphore(THEME_FETCH_CONCURRENCY)
+    return hub.theme_sem
+
+
+async def _fetch_stock_concepts(hub: Hub, code: str) -> list[dict]:
+    html = await _request(
+        hub,
+        f"https://basic.10jqka.com.cn/{code}/concept.html",
+        None,
+        12,
+        "同花顺概念",
+        "gbk",
+    )
+    try:
+        return parse_ths_stock_concepts(html)
+    except ValueError as exc:
+        raise UpstreamError("同花顺概念", str(exc)) from exc
+
+
+async def _load_one_theme(hub: Hub, code: str) -> None:
+    try:
+        async with _theme_semaphore(hub):
+            for attempt in range(2):
+                try:
+                    concepts = await _fetch_stock_concepts(hub, code)
+                    break
+                except UpstreamError:
+                    if attempt == 0:
+                        await asyncio.sleep(0.35)
+                        continue
+                    hub.theme_fail_until[code] = time.monotonic() + THEME_FAIL_COOLDOWN
+                    return
+            else:
+                return
+            hub.theme_members[code] = (time.monotonic(), concepts)
+            hub.theme_fail_until.pop(code, None)
+    finally:
+        current = hub.theme_tasks.get(code)
+        if current is asyncio.current_task():
+            hub.theme_tasks.pop(code, None)
+
+
+async def _save_themes_later(hub: Hub, tasks: set[asyncio.Task]) -> None:
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    _write_theme_disk(hub)
+
+
+async def _ensure_theme_membership(hub: Hub, codes: list[str], budget: float) -> None:
+    """补齐股票到同花顺概念的归属。budget 到了就返回，没完成的请求继续在后台跑。"""
+    _load_theme_disk(hub)
+    now = time.monotonic()
+    pending: list[asyncio.Task] = []
+    seen: set[str] = set()
+    for code in codes:
+        if code in seen:
+            continue
+        seen.add(code)
+        cached = hub.theme_members.get(code)
+        if cached and now - cached[0] < THEME_MEMBER_TTL:
+            continue
+        if hub.theme_fail_until.get(code, 0) > now:
+            continue
+        task = hub.theme_tasks.get(code)
+        if task is None or task.done():
+            task = asyncio.create_task(_load_one_theme(hub, code), name=f"theme-{code}")
+            hub.theme_tasks[code] = task
+        pending.append(task)
+    if not pending:
+        return
+    if budget > 0:
+        done, not_done = await asyncio.wait(pending, timeout=budget)
+    else:
+        done, not_done = set(), set(pending)
+    if done:
+        _write_theme_disk(hub)
+    if not_done:
+        asyncio.create_task(_save_themes_later(hub, set(not_done)))
+
+
+def _theme_fetch_budget(hub: Hub, codes: list[str]) -> float:
+    """冷启动多等一会儿，让第一屏能填上题材；之后报价刷新不再被概念页拖住。"""
+    _load_theme_disk(hub)
+    now = time.monotonic()
+    unique = list(dict.fromkeys(codes))
+    if not unique:
+        return 0.0
+    cached_n = 0
+    for code in unique:
+        cached = hub.theme_members.get(code)
+        if cached and now - cached[0] < THEME_MEMBER_TTL:
+            cached_n += 1
+    if cached_n == len(unique):
+        return 0.0
+    if cached_n == 0:
+        return 5.0
+    return 0.25
+
+
+async def _concept_catalog(hub: Hub) -> list[dict]:
+    try:
+        return await _concept_search_index(hub)
+    except UpstreamError:
+        return [row for row in (hub.ths_concepts or []) if row.get("id") and row.get("name")]
+
+
+def theme_board_context(scope: str, node: str | None, listed_name: str | None, catalog: list[dict], meta: dict | None = None) -> dict | None:
+    """当前左侧申万或概念板块。全市场、策略选股、没选板块的自选没有这个上下文。"""
+    if scope not in {"board", "codes"}:
+        return None
+    node = str(node or "")
+    if not node.startswith(("sw1_", "sw2_", "sw3_", "ths_", "gn_", "chgn_")):
+        return None
+    name = ""
+    if scope == "board":
+        name = str(listed_name or "").strip()
+        if name == node:
+            name = ""
+    if not name and meta:
+        meta_name = str(meta.get("name") or "").strip()
+        if meta_name and meta_name != node:
+            name = meta_name
+    if not name:
+        for row in catalog:
+            if str(row.get("id") or "") == node:
+                name = str(row.get("name") or "").strip()
+                break
+    if not name and not node.startswith(("ths_", "gn_", "chgn_")):
+        return None
+    return {"id": node, "name": name}
+
+
+async def attach_stock_themes(
+    hub: Hub,
+    rows: list[dict],
+    *,
+    scope: str = "",
+    node: str | None = None,
+    board_name: str | None = None,
+) -> None:
+    """给成分股挂上同花顺题材：相关和今日涨幅最高各一条，相同则只留一条。失败时留空。"""
+    if not rows:
+        return
+    try:
+        codes = [str(row.get("code") or "") for row in rows if CODE_RE.fullmatch(str(row.get("code") or ""))]
+        catalog_task = asyncio.create_task(_concept_catalog(hub))
+        await _ensure_theme_membership(hub, codes, _theme_fetch_budget(hub, codes))
+        try:
+            catalog = await catalog_task
+        except Exception:
+            catalog = []
+        if not catalog:
+            return
+        board = theme_board_context(scope, node, board_name, catalog, hub.board_meta.get(str(node or "")))
+        now = time.monotonic()
+        for row in rows:
+            code = str(row.get("code") or "")
+            cached = hub.theme_members.get(code)
+            if cached is None or now - cached[0] >= THEME_MEMBER_TTL:
+                continue
+            theme = primary_theme(cached[1], catalog, board)
+            if not theme:
+                row["theme_tags"] = []
+                row["theme_others"] = []
+                continue
+            row["theme_tags"] = theme["tags"]
+            row["theme_others"] = theme["others"]
+    except Exception:
+        return
+
+
 async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[dict, bool]:
     info = session_info()
     if kind not in {"industry", "concept"}:
@@ -1433,6 +1826,10 @@ async def _enrich_tencent(hub: Hub, rows: list[dict]) -> None:
             row["price"] = quote["price"]
             row["pct"] = quote.get("pct")
             row["change"] = quote.get("change")
+
+
+def _sort_rows_by_pct(rows: list[dict]) -> None:
+    rows.sort(key=lambda item: (item.get("pct") is None, -(item["pct"] if isinstance(item.get("pct"), (int, float)) else 0)))
 
 
 def _code_to_sw1(hub: Hub) -> dict[str, str]:
@@ -1855,6 +2252,8 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 await _enrich_tencent(hub, rows)
             except UpstreamError:
                 pass
+            if str(node or "").startswith("ths_") and hub.member_origin.get(str(node)) == "hithink":
+                _sort_rows_by_pct(rows)
             meta = hub.board_meta.get(node or "")
             pcts = [row["pct"] for row in rows if row.get("pct") is not None]
             if meta and meta.get("pct") is not None and scope == "board":
@@ -1887,6 +2286,8 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 slice_note = "申万成分较多，这里最多展示前 800 只。量比来自腾讯行情。"
             elif str(node).startswith("sw"):
                 slice_note = "成分股按申万一级节点拉取，量比来自腾讯行情。"
+            elif str(node).startswith("ths_") and hub.member_origin.get(str(node)) == "hithink":
+                slice_note = "概念成分来自同花顺官方接口，按涨幅排序。量比来自腾讯行情。"
             elif str(node).startswith("ths_") and truncated:
                 slice_note = "同花顺概念成分较多，这里最多展示前 80 只。量比来自腾讯行情。"
             elif str(node).startswith("ths_"):
@@ -2600,16 +3001,23 @@ async def _quote_date(hub: Hub) -> str:
     return session_info()["now"][:10]
 
 
-async def get_lhb(hub: Hub) -> tuple[dict, bool]:
-    info = session_info()
+def _lhb_view(trade_date: str, items: list[dict], source: str) -> dict:
+    return {
+        "date": trade_date,
+        "items": items,
+        "source": source,
+        "empty": "这一交易日的龙虎榜还没有记录，或尚未公布。" if not items else "",
+    }
 
-    async def factory():
-        trade_date = await _quote_date(hub)
+
+async def _eastmoney_lhb_rows(hub: Hub, trade_date: str, page_size: int = 40, pages: int = 1) -> list[dict]:
+    rows: list[dict] = []
+    for page in range(1, pages + 1):
         query = urlencode({
             "reportName": "RPT_DAILYBILLBOARD_DETAILSNEW",
             "columns": "SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE,EXPLAIN,EXPLANATION,CLOSE_PRICE,CHANGE_RATE,BILLBOARD_NET_AMT,BILLBOARD_BUY_AMT,BILLBOARD_SELL_AMT",
-            "pageNumber": 1,
-            "pageSize": 40,
+            "pageNumber": page,
+            "pageSize": page_size,
             "sortColumns": "BILLBOARD_NET_AMT",
             "sortTypes": -1,
             "source": "WEB",
@@ -2624,15 +3032,66 @@ async def get_lhb(hub: Hub) -> tuple[dict, bool]:
             "东方财富龙虎榜",
         )
         try:
-            rows = lhb_rows(payload)
+            batch = lhb_rows(payload)
         except ValueError as exc:
             raise UpstreamError("东方财富龙虎榜", str(exc)) from exc
-        return {
-            "date": trade_date,
-            "items": rows,
-            "source": "东方财富龙虎榜",
-            "empty": "这一交易日的龙虎榜还没有记录，或尚未公布。" if not rows else "",
-        }
+        rows.extend(batch)
+        if len(batch) < page_size:
+            break
+    return rows
+
+
+async def _hithink_lhb_data(hub: Hub, quote_date: str) -> dict:
+    """当天榜还没公布时，不带日期的官方接口返回上一交易日。"""
+    data = None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", quote_date):
+        try:
+            data = await hithink_get(hub.http, LHB_PATH, lhb_params(quote_date))
+        except UpstreamError:
+            data = None
+    items = data.get("stock_items") if isinstance(data, dict) else None
+    if isinstance(items, list) and items:
+        return data
+    return await hithink_get(hub.http, LHB_PATH, lhb_params())
+
+
+async def _lhb_hithink(hub: Hub, quote_date: str) -> dict:
+    async def factory():
+        data = await _hithink_lhb_data(hub, quote_date)
+        rows = dragon_tiger_rows(data)
+        shown = str(data.get("trade_date") or quote_date)[:10] or quote_date
+        try:
+            eastmoney = await _eastmoney_lhb_rows(hub, shown, 200, 3)
+        except UpstreamError:
+            eastmoney = []
+        items = merge_lhb_reasons(rows, eastmoney)
+        source = "同花顺龙虎榜"
+        if any(item.get("reason") for item in items):
+            source = "同花顺龙虎榜 + 东方财富上榜原因"
+        return _lhb_view(shown, items, source)
+
+    data, _stale = await hub.store.fetch(
+        f"hithink-lhb:{quote_date}",
+        LHB_TTL,
+        factory,
+        stale=LHB_STALE,
+        fail_cooldown=FAIL_COOLDOWN,
+    )
+    return data
+
+
+async def get_lhb(hub: Hub) -> tuple[dict, bool]:
+    info = session_info()
+
+    async def factory():
+        trade_date = await _quote_date(hub)
+        if hithink_api_key():
+            try:
+                return await _lhb_hithink(hub, trade_date)
+            except UpstreamError:
+                pass
+        rows = await _eastmoney_lhb_rows(hub, trade_date, 40, 1)
+        return _lhb_view(trade_date, rows, "东方财富龙虎榜")
 
     return await hub.store.fetch("lhb", ttl_for("heavy", info) + 30, factory, stale=1800)
 
@@ -2844,7 +3303,39 @@ async def _hot_eastmoney(hub: Hub, limit: int = HOT_LIMIT) -> dict:
     }
 
 
+async def _hot_ths_hithink(hub: Hub, limit: int) -> dict:
+    async def factory():
+        data = await hithink_get(hub.http, HOT_PATH, hot_stock_params(limit))
+        items = hot_stock_items(data, limit)
+        if not items:
+            raise UpstreamError("同花顺官方", "热股榜是空的")
+        return {
+            "id": "ths",
+            "name": "同花顺热榜",
+            "note": "同花顺官方热股小时榜。涨跌幅用现有行情补。旁注官方榜没有，留空。",
+            "items": items,
+        }
+
+    data, _stale = await hub.store.fetch(
+        f"hithink-hot-hour:{limit}",
+        HOT_TTL,
+        factory,
+        stale=HOT_STALE,
+        fail_cooldown=FAIL_COOLDOWN,
+    )
+    return data
+
+
 async def _hot_ths(hub: Hub, limit: int = HOT_LIMIT) -> dict:
+    if hithink_api_key():
+        try:
+            return await _hot_ths_hithink(hub, limit)
+        except UpstreamError:
+            pass
+    return await _hot_ths_web(hub, limit)
+
+
+async def _hot_ths_web(hub: Hub, limit: int = HOT_LIMIT) -> dict:
     payload = await _json(
         hub,
         "https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock",
@@ -3273,6 +3764,8 @@ def stock_public(row: dict) -> dict:
         "limit_tag": row.get("limit_tag"),
         "industry_name": row.get("industry_name") or "",
         "industry_id": row.get("industry_id") or "",
+        "theme_tags": row.get("theme_tags") or [],
+        "theme_others": row.get("theme_others") or [],
         "market": row.get("market"),
         "st": row.get("st"),
         "score": row.get("score"),

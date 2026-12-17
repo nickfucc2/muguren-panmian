@@ -113,6 +113,8 @@ export interface Stock {
   limit_tag?: "涨停" | "炸板" | "回封" | null
   industry_name: string
   industry_id?: string
+  theme_tags?: { id: string; name: string; pct: number | null; role: "relevant" | "hot" | "both" }[]
+  theme_others?: { name: string; pct: number | null }[]
   market: string
   st: boolean
   score: number | null

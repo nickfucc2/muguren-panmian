@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Noto Sans SC", "IBM Plex Sans", "Source Han Sans SC", "PingFang SC", sans-serif;
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", "Segoe UI", system-ui, sans-serif;
   --color-ink: #141814;
   --color-panel: #1c2319;
   --color-panel-2: #262e22;
@@ -46,7 +46,7 @@ body {
 }
 
 .num {
-  font-family: "IBM Plex Sans", "Noto Sans SC", sans-serif;
+  font-family: ui-sans-serif, system-ui, "Segoe UI", "PingFang SC", sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
