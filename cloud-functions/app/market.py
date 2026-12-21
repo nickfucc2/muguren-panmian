@@ -1828,14 +1828,31 @@ async def _enrich_tencent(hub: Hub, rows: list[dict]) -> None:
         quote = found.get(row["code"])
         if not quote:
             continue
-        if row.get("volume_ratio") is None and quote.get("volume_ratio") is not None:
-            row["volume_ratio"] = quote["volume_ratio"]
-        if row.get("amplitude") is None and quote.get("amplitude") is not None:
-            row["amplitude"] = quote["amplitude"]
-        if row.get("price") is None and quote.get("price") is not None:
+        # 成分缓存会把第一次补上的价格留住。每次都用腾讯现价覆盖，涨速才不会冻成 0。
+        if quote.get("price") is not None:
             row["price"] = quote["price"]
-            row["pct"] = quote.get("pct")
-            row["change"] = quote.get("change")
+            if quote.get("pct") is not None:
+                row["pct"] = quote["pct"]
+            if quote.get("change") is not None:
+                row["change"] = quote["change"]
+        for key in (
+            "open",
+            "high",
+            "low",
+            "prev_close",
+            "amount",
+            "turnover",
+            "float_mv",
+            "total_mv",
+            "amplitude",
+            "volume_ratio",
+        ):
+            if row.get(key) is None and quote.get(key) is not None:
+                row[key] = quote[key]
+        price = row.get("price")
+        opened = row.get("open")
+        if price is not None and opened:
+            row["vs_open"] = (price / opened - 1) * 100
 
 
 def _sort_rows_by_pct(rows: list[dict]) -> None:
@@ -2258,6 +2275,8 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 rows, truncated = await _sina_stocks(hub, node, pages, num, sort)
                 if str(node).startswith("sw"):
                     hub.sw_members[node] = (time.monotonic(), rows, truncated)
+            # 缓存里只留成分或新浪底稿。补行情和打分改副本，避免把旧价格写回缓存。
+            rows = [dict(row) for row in rows]
             try:
                 await _enrich_tencent(hub, rows)
             except UpstreamError:
@@ -2297,11 +2316,11 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
             elif str(node).startswith("sw"):
                 slice_note = "成分股按申万一级节点拉取，量比来自腾讯行情。"
             elif str(node).startswith("ths_") and hub.member_origin.get(str(node)) == "hithink":
-                slice_note = "概念成分来自同花顺官方接口，按涨幅排序。量比来自腾讯行情。"
+                slice_note = "概念成分来自同花顺官方接口，按涨幅排序。量比、换手、成交额、流通市值来自腾讯行情。"
             elif str(node).startswith("ths_") and truncated:
-                slice_note = "同花顺概念成分较多，这里最多展示前 80 只。量比来自腾讯行情。"
+                slice_note = "同花顺概念成分较多，这里最多展示前 80 只。量比、换手、成交额、流通市值来自腾讯行情。"
             elif str(node).startswith("ths_"):
-                slice_note = "成分股按同花顺概念节点拉取，量比来自腾讯行情。"
+                slice_note = "成分股按同花顺概念节点拉取，量比、换手、成交额、流通市值来自腾讯行情。"
             elif truncated:
                 slice_note = "成分较多，这里最多展示前 400 只。"
             else:
