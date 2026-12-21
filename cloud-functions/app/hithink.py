@@ -8,17 +8,20 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import httpx
 
 from app.cache import UpstreamError
-from app.parsers import fnum, is_st_name, market_of
+from app.parsers import fnum, is_st_name, market_of, norm_code
 
 HITHINK_BASE = "https://fuyao.aicubes.cn"
 CATALOG_PATH = "/api/a-share-index/catalog/ths-index-list"
 CONSTITUENTS_PATH = "/api/a-share-index/constituents/ths-stock-list"
 HOT_PATH = "/api/a-share/special-data/hot-stock-list"
 LHB_PATH = "/api/a-share/special-data/dragon-tiger-list"
+LIMIT_UP_POOL_PATH = "/api/a-share/special-data/limit-up-pool"
 
 CATALOG_TTL = 6 * 3600
 CATALOG_STALE = 24 * 3600
@@ -28,7 +31,12 @@ HOT_TTL = 5 * 60
 HOT_STALE = 30 * 60
 LHB_TTL = 10 * 60
 LHB_STALE = 6 * 3600
+LIMIT_UP_TTL = 60
+LIMIT_UP_STALE = 15 * 60
+LIMIT_UP_PAGE_SIZE = 200
+LIMIT_UP_MAX_PAGES = 5
 FAIL_COOLDOWN = 60
+SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 _CODE_RE = re.compile(r"^\d{6}$")
 
@@ -59,7 +67,58 @@ def lhb_params(trade_date: str | None = None) -> dict:
     return params
 
 
-async def hithink_get(http: httpx.AsyncClient, path: str, params: dict | None = None) -> dict:
+def shanghai_midnight_ms(trade_date: str | None) -> int | None:
+    """官方涨停池的 date_ms 是上海时区当天 00:00:00 的毫秒戳。"""
+    text = str(trade_date or "").strip().replace("-", "")
+    if not re.fullmatch(r"\d{8}", text):
+        return None
+    stamp = datetime(int(text[0:4]), int(text[4:6]), int(text[6:8]), tzinfo=SHANGHAI)
+    return int(stamp.timestamp() * 1000)
+
+
+def limit_up_pool_params(trade_date: str | None = None, page: int = 1, size: int = LIMIT_UP_PAGE_SIZE) -> dict:
+    params = {
+        "page": max(int(page), 1),
+        "size": min(max(int(size), 1), LIMIT_UP_PAGE_SIZE),
+        "sort_field": "limit_up_time",
+        "sort_dir": "asc",
+    }
+    date_ms = shanghai_midnight_ms(trade_date)
+    if date_ms is not None:
+        params["date_ms"] = date_ms
+    return params
+
+
+def official_limit_up_reasons(data: dict) -> dict[str, str]:
+    """只取涨停原因。continue_day_text 可能是「2连板」，几天几板仍用东财 days/ct。"""
+    items = data.get("item") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return {}
+    reasons: dict[str, str] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        code = _a_share_code(item) or norm_code(item.get("ticker"))
+        if not code:
+            continue
+        reason = str(item.get("limit_up_reason") or "").strip()
+        if reason and code not in reasons:
+            reasons[code] = reason
+    return reasons
+
+
+def official_limit_up_pages(data: dict) -> int:
+    pagination = data.get("pagination") if isinstance(data, dict) else None
+    if not isinstance(pagination, dict):
+        return 1
+    try:
+        pages = int(pagination.get("pages") or 1)
+    except (TypeError, ValueError):
+        pages = 1
+    return min(max(pages, 1), LIMIT_UP_MAX_PAGES)
+
+
+async def hithink_get(http: httpx.AsyncClient, path: str, params: dict | None = None, timeout: float = 12.0) -> dict:
     key = hithink_api_key()
     if not key:
         raise UpstreamError("同花顺官方", "未配置官方数据密钥")
@@ -68,7 +127,7 @@ async def hithink_get(http: httpx.AsyncClient, path: str, params: dict | None = 
             HITHINK_BASE + path,
             params=params or None,
             headers={"X-api-key": key, "Accept": "application/json"},
-            timeout=12.0,
+            timeout=timeout,
         )
     except httpx.HTTPError as exc:
         raise UpstreamError("同花顺官方", "官方接口暂时没有返回") from exc

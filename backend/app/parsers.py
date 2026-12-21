@@ -345,6 +345,35 @@ def _pool_row(item: dict, kind: str) -> dict:
     }
 
 
+def parse_ths_limit_up_reasons(payload: dict) -> tuple[dict[str, str], int]:
+    """同花顺涨停揭秘公开池。reason_type 是涨停原因；high_days 只作对照，展示仍用东财几天几板。"""
+    if not isinstance(payload, dict):
+        raise ValueError("同花顺涨停池格式异常")
+    status = payload.get("status_code")
+    if status not in (0, "0", None):
+        raise ValueError(str(payload.get("status_msg") or "同花顺涨停池没有成功返回"))
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    info = data.get("info") or []
+    if info is None:
+        info = []
+    if not isinstance(info, list):
+        raise ValueError("同花顺涨停池格式异常")
+    reasons: dict[str, str] = {}
+    for item in info:
+        if not isinstance(item, dict):
+            continue
+        code = norm_code(item.get("code"))
+        reason = str(item.get("reason_type") or "").strip()
+        if re.fullmatch(r"\d{6}", code) and reason and code not in reasons:
+            reasons[code] = reason
+    page = data.get("page") if isinstance(data.get("page"), dict) else {}
+    try:
+        pages = int(page.get("count") or 1)
+    except (TypeError, ValueError):
+        pages = 1
+    return reasons, max(pages, 1)
+
+
 def parse_limit_pool(payload: dict, kind: str) -> dict:
     data = payload.get("data") or {}
     pool = data.get("pool") or []
@@ -363,11 +392,41 @@ def parse_limit_pool(payload: dict, kind: str) -> dict:
     }
 
 
+def _positive_int(value) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, float) and value.is_integer():
+        number = int(value)
+        return number if number > 0 else None
+    text = str(value).strip()
+    if text.isdigit():
+        number = int(text)
+        return number if number > 0 else None
+    return None
+
+
+def days_boards_text(row: dict) -> str | None:
+    """几天几板来自涨停池 zttj.days / zttj.ct，不是连板数 lbc。
+
+    当天核对：天融信 days=4、ct=2、lbc=1，应显示「4天2板」。
+    days=1 且 ct=1 是第一次涨停，显示「首板」。
+    炸板里 days=0、ct=0 表示近期没有涨停统计，不显示。
+    """
+    days = _positive_int(row.get("days"))
+    count = _positive_int(row.get("count_in_days"))
+    if days is None or count is None:
+        return None
+    if days == 1 and count == 1:
+        return "首板"
+    return f"{days}天{count}板"
+
+
 def board_text(row: dict) -> str | None:
-    days = row.get("days")
-    count = row.get("count_in_days")
-    if isinstance(days, int) and isinstance(count, int) and days > 0 and count > 0:
-        return f"{days}天{count}板"
+    text = days_boards_text(row)
+    if text:
+        return text
     boards = row.get("boards")
     if isinstance(boards, int) and boards > 0:
         return f"{boards}连板"

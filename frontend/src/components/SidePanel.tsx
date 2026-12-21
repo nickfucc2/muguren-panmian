@@ -101,6 +101,45 @@ function MoveList({ items, onOpen }: { items: Move[]; onOpen: (code: string, nam
   )
 }
 
+function LimitPoolRow({
+  row,
+  grouped,
+  poolTimeTitle,
+  onOpen,
+}: {
+  row: LimitRow
+  grouped: boolean
+  poolTimeTitle: string
+  onOpen: (code: string, name: string) => void
+}) {
+  const reason = (row.reason || "").trim()
+  return (
+    <button
+      type="button"
+      className={`flex w-full min-w-0 items-baseline gap-1.5 text-left text-[12px] hover:bg-panel-2 ${grouped ? "px-3 py-0.5" : "px-2 py-0.5"}`}
+      onClick={() => onOpen(row.code, row.name)}
+    >
+      <span className="num w-11 shrink-0 text-[11px] text-muted" title={poolTimeTitle}>{row.first_time?.slice(0, 5) || "—"}</span>
+      <span className="shrink-0 whitespace-nowrap">{row.name}</span>
+      {row.board_label ? <span className="shrink-0 text-[11px] text-gold">{row.board_label}</span> : null}
+      {reason ? (
+        <span className="group/reason relative min-w-0 flex-1">
+          <span className="block truncate text-[11px] text-muted" title={reason}>{reason}</span>
+          <span className="pointer-events-none absolute left-0 top-full z-30 mt-0.5 hidden max-w-[18rem] whitespace-normal break-words rounded border border-line bg-panel-2 px-1.5 py-1 text-[11px] leading-4 text-paper shadow group-hover/reason:block">
+            {reason}
+          </span>
+        </span>
+      ) : (
+        <span className="min-w-0 flex-1" />
+      )}
+      <span className={`num shrink-0 ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
+      {!grouped && row.industry ? (
+        <span className="shrink-0 whitespace-nowrap text-[11px] text-muted" title={row.industry}>{row.industry}</span>
+      ) : null}
+    </button>
+  )
+}
+
 function ReviewBlock({ review }: { review: LimitReview | undefined }) {
   if (!review) return null
   return (
@@ -371,11 +410,7 @@ export function SidePanel({
                       <ul className="bg-ink/40">
                         {rows.map((row) => (
                           <li key={row.code}>
-                            <button type="button" className="flex w-full items-baseline gap-2 px-3 py-0.5 text-left text-[12px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
-                              <span className="num w-12 text-[11px] text-muted" title={poolTimeTitle}>{row.first_time?.slice(0, 5) || "—"}</span>
-                              <span className="truncate">{row.name}</span>
-                              <span className={`num ml-auto ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
-                            </button>
+                            <LimitPoolRow row={row} grouped poolTimeTitle={poolTimeTitle} onOpen={onOpen} />
                           </li>
                         ))}
                       </ul>
@@ -388,12 +423,7 @@ export function SidePanel({
               <ul>
                 {(pool || []).map((row) => (
                   <li key={row.code}>
-                    <button type="button" className="flex w-full items-baseline gap-2 px-2 py-0.5 text-left text-[12px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
-                      <span className="num w-12 text-[11px] text-muted" title={poolTimeTitle}>{row.first_time?.slice(0, 5) || "—"}</span>
-                      <span className="w-16 truncate">{row.name}</span>
-                      <span className={`num ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
-                      <span className="ml-auto truncate text-[11px] text-muted">{row.industry}</span>
-                    </button>
+                    <LimitPoolRow row={row} grouped={false} poolTimeTitle={poolTimeTitle} onOpen={onOpen} />
                   </li>
                 ))}
               </ul>

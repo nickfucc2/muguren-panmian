@@ -3,12 +3,14 @@ from app.parsers import (
     SHENWAN_2021_LEVEL1,
     expand_truncated_sw2,
     board_text,
+    days_boards_text,
     is_shenwan_2021_level1,
     market_of,
     node_kind,
     parse_fenbu,
     parse_flow_rows,
     parse_limit_pool,
+    parse_ths_limit_up_reasons,
     parse_sina_industry_map,
     parse_sina_stock,
     parse_tencent_quotes,
@@ -165,6 +167,12 @@ def test_limit_pool_price_and_clock():
     assert row["first_time"] == "09:25:00"
     assert row["seal"] == 1781009445
     assert board_text(row) == "3天3板"
+    assert days_boards_text(row) == "3天3板"
+    assert days_boards_text({"days": 1, "count_in_days": 1, "boards": 1}) == "首板"
+    assert days_boards_text({"days": 4, "count_in_days": 2, "boards": 1}) == "4天2板"
+    assert days_boards_text({"days": 0, "count_in_days": 0, "boards": None}) is None
+    assert board_text({"days": 1, "count_in_days": 1, "boards": 1}) == "首板"
+    assert board_text({"days": None, "count_in_days": None, "boards": 2}) == "2连板"
 
 
 def test_limit_down_without_fbt_uses_last_time():
@@ -187,6 +195,24 @@ def test_limit_down_without_fbt_uses_last_time():
     assert row["first_time"] == "10:19:36"
     assert row["last_time"] == "10:19:36"
     assert parsed["total"] == 1
+    assert days_boards_text(row) is None
+
+
+def test_ths_limit_up_reasons_keep_code_and_skip_blank():
+    reasons, pages = parse_ths_limit_up_reasons({
+        "status_code": 0,
+        "data": {
+            "page": {"count": 2},
+            "info": [
+                {"code": "002212", "name": "天融信", "reason_type": "AI安全+智算云", "high_days": "4天2板"},
+                {"code": "002212", "reason_type": "重复不覆盖"},
+                {"code": "000001", "reason_type": "  "},
+                {"code": "bad", "reason_type": "无效代码"},
+            ],
+        },
+    })
+    assert pages == 2
+    assert reasons == {"002212": "AI安全+智算云"}
 
 
 def test_flow_ratio_is_percent():
