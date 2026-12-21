@@ -934,14 +934,17 @@ def _theme_tag(item: dict, role: str) -> dict:
     return {"id": item["id"], "name": item["name"], "pct": item["pct"], "role": role}
 
 
+THEME_TAG_LIMIT = 3
+
+
 def primary_theme(concepts: list[dict], catalog: list[dict], board: dict | None = None) -> dict | None:
-    """题材同时给出两条同花顺概念：和当前板块最相关的，以及今日涨幅最高的。
+    """题材最多给出三条同花顺概念：先保留相关和今日涨幅最高，再按涨幅补其余。
 
     concepts 来自 F10，catalog 是概念榜（含今日涨幅）。
-    board 是当前左侧板块的 id/名称。自选没选板块、全市场、策略选股没有板块，只返回涨幅最高。
+    board 是当前左侧板块的 id/名称。自选没选板块、全市场、策略选股没有板块，先放涨幅最高，再按涨幅补。
     相关：同名优先，其次是正在看的这条概念，再其次是名称互相包含；同一档里取今日涨幅更高的。
-    两条是同一个概念时 tags 只有一条，role 为 both。对不上今日涨幅榜的不参与评选。
-    涨幅相同则保持概念页上的先后。没放进格子的题材在 others。
+    相关和最热是同一个概念时只留一条，role 为 both。对不上今日涨幅榜的不参与评选，也不为凑数排到有涨幅的前面。
+    涨幅相同则保持概念页上的先后。有涨幅的概念不足 3 个时，tags 只放实际个数。没放进格子的题材在 others。
     """
     if not concepts or not catalog:
         return None
@@ -1000,6 +1003,12 @@ def primary_theme(concepts: list[dict], catalog: list[dict], board: dict | None 
     else:
         tags = [_theme_tag(hot, "hot")]
     shown_ids = {tag["id"] for tag in tags}
+    rest = [item for item in ordered if item["id"] not in shown_ids]
+    for item in rest:
+        if len(tags) >= THEME_TAG_LIMIT:
+            break
+        tags.append(_theme_tag(item, "extra"))
+        shown_ids.add(item["id"])
     rest = [item for item in ordered if item["id"] not in shown_ids]
     others = [{"name": item["name"], "pct": item["pct"]} for item in rest]
     shown_names = {tag["name"] for tag in tags}

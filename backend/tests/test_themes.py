@@ -52,7 +52,10 @@ def test_attach_stock_themes_picks_highest_concept_without_touching_industry():
         ]
         try:
             await attach_stock_themes(hub, rows)
-            assert [(tag["role"], tag["name"]) for tag in rows[0]["theme_tags"]] == [("hot", "超级品牌")]
+            assert [(tag["role"], tag["name"]) for tag in rows[0]["theme_tags"]] == [
+                ("hot", "超级品牌"),
+                ("extra", "白酒概念"),
+            ]
             assert rows[0]["industry_name"] == "白酒"
             assert rows[0]["industry_id"] == "sw3_850101"
             assert rows[1]["theme_tags"] == []
@@ -72,7 +75,10 @@ def test_attach_stock_themes_picks_highest_concept_without_touching_industry():
             assert rows[0]["industry_name"] == "白酒"
 
             await attach_stock_themes(hub, rows, scope="strategy")
-            assert [(tag["role"], tag["name"]) for tag in rows[0]["theme_tags"]] == [("hot", "超级品牌")]
+            assert [(tag["role"], tag["name"]) for tag in rows[0]["theme_tags"]] == [
+                ("hot", "超级品牌"),
+                ("extra", "白酒概念"),
+            ]
         finally:
             market._concept_catalog = original
             await hub.aclose()
