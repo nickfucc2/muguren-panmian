@@ -101,58 +101,22 @@ function MoveList({ items, onOpen }: { items: Move[]; onOpen: (code: string, nam
   )
 }
 
-function ReviewBlock({ review, onOpen }: { review: LimitReview | undefined; onOpen: (code: string, name: string) => void }) {
+function ReviewBlock({ review }: { review: LimitReview | undefined }) {
   if (!review) return null
   return (
-    <div className="space-y-3 border-t border-line px-2 py-2">
-      <div>
-        <p className="mb-1 text-[12px] text-paper">连板高度</p>
-        <ul className="space-y-1 text-[12px]">
-          {(review.by_height || []).map((row) => (
-            <li key={row.label || row.key} className="text-muted">
-              <span className="text-paper">{row.label}</span> · {row.count ?? row.stocks?.length ?? 0} 只
-              <span className="ml-1 text-muted/80">
-                {(row.stocks || []).slice(0, 6).map((stock) => stock.name).join("、") || "—"}
-              </span>
-            </li>
-          ))}
-          {(review.by_height || []).length === 0 && <li className="text-muted">暂无高度分布</li>}
-        </ul>
-      </div>
-      <div>
-        <p className="mb-1 text-[12px] text-paper">涨停板块分布</p>
-        <ul className="space-y-1 text-[12px]">
-          {(review.by_industry || []).slice(0, 12).map((row) => (
-            <li key={row.name} className="text-muted">
-              <span className="text-paper">{row.name}</span> · {row.count} 只
-              <span className="ml-1 text-muted/80">
-                {row.stocks.slice(0, 4).map((stock) => stock.name).join("、") || "—"}
-              </span>
-            </li>
-          ))}
-          {(review.by_industry || []).length === 0 && <li className="text-muted">暂无板块分布</li>}
-        </ul>
-      </div>
-      <div>
-        <p className="mb-1 text-[12px] text-paper">首封时间</p>
-        <ul>
-          {(review.by_time || []).slice(0, 24).map((row) => (
-            <li key={`${row.code}-${row.first_time}`}>
-              <button
-                type="button"
-                className="flex w-full items-center gap-2 border-t border-line/50 px-0.5 py-1 text-left text-[12px] hover:bg-panel-2"
-                onClick={() => onOpen(row.code, row.name)}
-              >
-                <span className="num w-12 shrink-0 text-muted">{row.first_time || "—"}</span>
-                <span className="min-w-0 flex-1 truncate text-paper">{row.name}</span>
-                <span className="shrink-0 text-gold">{row.boards ? `${row.boards}板` : "—"}</span>
-                <span className="w-16 shrink-0 truncate text-right text-muted">{row.industry || "—"}</span>
-              </button>
-            </li>
-          ))}
-          {(review.by_time || []).length === 0 && <li className="py-2 text-[12px] text-muted">暂无首封时间</li>}
-        </ul>
-      </div>
+    <div className="border-t border-line px-2 py-2">
+      <p className="mb-1 text-[12px] text-paper">涨停板块分布</p>
+      <ul className="space-y-1 text-[12px]">
+        {(review.by_industry || []).slice(0, 12).map((row) => (
+          <li key={row.name} className="text-muted">
+            <span className="text-paper">{row.name}</span> · {row.count} 只
+            <span className="ml-1 text-muted/80">
+              {row.stocks.slice(0, 4).map((stock) => stock.name).join("、") || "—"}
+            </span>
+          </li>
+        ))}
+        {(review.by_industry || []).length === 0 && <li className="text-muted">暂无板块分布</li>}
+      </ul>
     </div>
   )
 }
@@ -325,6 +289,7 @@ export function SidePanel({
   }, [tab, heavy, phase, boardId])
 
   const pool = poolTab === "zt" ? limits?.zt : poolTab === "zb" ? limits?.zb : limits?.dt
+  const poolTimeTitle = poolTab === "dt" ? "跌停时间" : "首封时间"
   const industryGroups = useMemo(() => {
     const grouped = new Map<string, LimitRow[]>()
     for (const row of pool || []) {
@@ -407,7 +372,7 @@ export function SidePanel({
                         {rows.map((row) => (
                           <li key={row.code}>
                             <button type="button" className="flex w-full items-baseline gap-2 px-3 py-0.5 text-left text-[12px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
-                              <span className="num w-12 text-[11px] text-muted">{row.first_time?.slice(0, 5) || "—"}</span>
+                              <span className="num w-12 text-[11px] text-muted" title={poolTimeTitle}>{row.first_time?.slice(0, 5) || "—"}</span>
                               <span className="truncate">{row.name}</span>
                               <span className={`num ml-auto ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
                             </button>
@@ -424,7 +389,7 @@ export function SidePanel({
                 {(pool || []).map((row) => (
                   <li key={row.code}>
                     <button type="button" className="flex w-full items-baseline gap-2 px-2 py-0.5 text-left text-[12px] hover:bg-panel-2" onClick={() => onOpen(row.code, row.name)}>
-                      <span className="num w-12 text-[11px] text-muted">{row.first_time?.slice(0, 5) || "—"}</span>
+                      <span className="num w-12 text-[11px] text-muted" title={poolTimeTitle}>{row.first_time?.slice(0, 5) || "—"}</span>
                       <span className="w-16 truncate">{row.name}</span>
                       <span className={`num ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
                       <span className="ml-auto truncate text-[11px] text-muted">{row.industry}</span>
@@ -434,8 +399,8 @@ export function SidePanel({
               </ul>
             )}
             <div className="px-3 pb-1 pt-3 text-[12px] text-gold">涨停复盘表</div>
-            <ReviewBlock review={limits?.review} onOpen={onOpen} />
-            {!limits?.review && <p className="px-3 pb-3 text-[12px] text-muted">涨停池加载后会在这里展开高度、板块和首封时间。</p>}
+            <ReviewBlock review={limits?.review} />
+            {!limits?.review && <p className="px-3 pb-3 text-[12px] text-muted">涨停池加载后会在这里展开板块分布。</p>}
           </div>
         )}
         {tab === "梯队" && (
