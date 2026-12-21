@@ -44,7 +44,8 @@ function themeTitle(row: Stock): string {
     const gain = tag.pct == null ? "" : ` ${pct(tag.pct)}`
     if (tag.role === "relevant") return `相关 ${tag.name}${gain}`
     if (tag.role === "hot") return `最热 ${tag.name}${gain}`
-    return `${tag.name}${gain}（相关，也是今日涨幅最高）`
+    if (tag.role === "both") return `${tag.name}${gain}（相关，也是今日涨幅最高）`
+    return `${tag.name}${gain}`
   })
   const others = row.theme_others || []
   const shown = others.slice(0, 8).map((item) => (item.pct == null ? item.name : `${item.name} ${pct(item.pct)}`))
@@ -64,7 +65,7 @@ function ThemeCell({
   if (!tags.length) return <span>—</span>
   const labeled = tags.length > 1
   return (
-    <span className="inline-flex max-w-[9.5rem] flex-col items-start gap-0.5">
+    <span className="inline-flex max-w-[9.5rem] flex-col items-start gap-px">
       {tags.map((tag) => {
         const label = tag.role === "relevant" ? "相关" : tag.role === "hot" ? "最热" : ""
         const body = (
@@ -335,7 +336,7 @@ export function StockTable({
               </th>
               <th
                 className="font-normal"
-                title="同时放两个同花顺概念：相关是和当前板块对得上的（同名优先），最热是今日涨幅最高的。同一个只显示一次。自选和策略没有当前板块时只显示最热。其余题材见悬停。"
+                title="最多放三个同花顺概念：相关是和当前板块对得上的（同名优先），最热是今日涨幅最高的。同一个只显示一次。其余名额按今日涨幅从高到低补。自选、全市场和策略没有当前板块时先放最热，再按涨幅补。没有今日涨幅的不排到有涨幅的前面。不足三个就显示实际个数。其余题材见悬停。"
               >
                 题材
               </th>

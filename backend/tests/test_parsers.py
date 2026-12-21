@@ -389,13 +389,12 @@ def test_primary_theme_is_highest_gain_concept_not_industry():
 
     theme = primary_theme(concepts, catalog)
     assert theme is not None
-    assert roles(theme) == [("hot", "超级品牌")]
+    assert roles(theme) == [("hot", "超级品牌"), ("extra", "白酒概念")]
     assert theme["tags"][0]["name"] != "白酒"
     assert theme["others"] == [
-        {"name": "白酒概念", "pct": 1.2},
         {"name": "国企改革", "pct": None},
     ]
-    # 相关和最热不是同一个：两行都留。同名优先于编号。
+    # 相关和最热不是同一个：两行都留。同名优先于编号。没有涨幅的概念不拿来凑第三个。
     on_baijiu = primary_theme(concepts, catalog, {"id": "ths_301496", "name": "白酒概念"})
     assert roles(on_baijiu) == [("relevant", "白酒概念"), ("hot", "超级品牌")]
     assert on_baijiu["others"] == [{"name": "国企改革", "pct": None}]
@@ -404,10 +403,10 @@ def test_primary_theme_is_highest_gain_concept_not_industry():
         catalog,
         {"id": "ths_301496", "name": "超级品牌"},
     )
-    assert roles(exact_over_id) == [("both", "超级品牌")]
+    assert roles(exact_over_id) == [("both", "超级品牌"), ("extra", "白酒概念")]
     by_id = primary_theme(concepts, catalog, {"id": "ths_301496", "name": "食品饮料"})
     assert roles(by_id) == [("relevant", "白酒概念"), ("hot", "超级品牌")]
-    # 多个名称包含时，相关取涨幅更高的；有同名则相关用同名，最热仍单独保留。
+    # 多个名称包含时，相关取涨幅更高的；有同名则相关用同名，最热仍单独保留。其余按涨幅补到三个。
     chip_concepts = [
         {"cid": "1", "name": "芯片概念"},
         {"cid": "2", "name": "存储芯片"},
@@ -420,14 +419,16 @@ def test_primary_theme_is_highest_gain_concept_not_industry():
     ]
     assert roles(primary_theme(chip_concepts[:2], chip_catalog, {"id": "sw1_270000", "name": "芯片"})) == [
         ("both", "存储芯片"),
+        ("extra", "芯片概念"),
     ]
     assert roles(primary_theme(chip_concepts, chip_catalog, {"id": "sw1_270000", "name": "芯片"})) == [
         ("relevant", "芯片"),
         ("hot", "存储芯片"),
+        ("extra", "芯片概念"),
     ]
-    # 申万板块名对不上任何概念时，只留今日涨幅最高。
+    # 申万板块名对不上任何概念时，先留今日涨幅最高，再按涨幅补。
     fallback = primary_theme(concepts, catalog, {"id": "sw1_340000", "name": "食品饮料"})
-    assert roles(fallback) == [("hot", "超级品牌")]
+    assert roles(fallback) == [("hot", "超级品牌"), ("extra", "白酒概念")]
     tied = [
         {"cid": "1", "name": "甲"},
         {"cid": "2", "name": "乙"},
@@ -445,6 +446,79 @@ def test_primary_theme_is_highest_gain_concept_not_industry():
     assert primary_theme(concepts, []) is None
     assert primary_theme([], catalog) is None
     assert primary_theme([{"cid": "309034", "name": "国企改革"}], catalog) is None
+
+
+def test_primary_theme_fills_to_three_by_gain_and_skips_missing_pct():
+    concepts = [
+        {"cid": "1", "name": "电子身份证"},
+        {"cid": "2", "name": "MLOps概念"},
+        {"cid": "3", "name": "数据安全"},
+        {"cid": "4", "name": "华为鲲鹏"},
+        {"cid": "5", "name": "数字货币"},
+        {"cid": "6", "name": "没有涨幅的概念"},
+    ]
+    catalog = [
+        {"id": "ths_1", "name": "电子身份证", "pct": 1.5},
+        {"id": "ths_2", "name": "MLOps概念", "pct": 8.8},
+        {"id": "ths_3", "name": "数据安全", "pct": 6.24},
+        {"id": "ths_4", "name": "华为鲲鹏", "pct": 5.83},
+        {"id": "ths_5", "name": "数字货币", "pct": 5.65},
+    ]
+
+    def roles(theme):
+        return [(tag["role"], tag["name"]) for tag in theme["tags"]]
+
+    on_board = primary_theme(concepts, catalog, {"id": "ths_1", "name": "电子身份证"})
+    assert roles(on_board) == [
+        ("relevant", "电子身份证"),
+        ("hot", "MLOps概念"),
+        ("extra", "数据安全"),
+    ]
+    assert on_board["others"] == [
+        {"name": "华为鲲鹏", "pct": 5.83},
+        {"name": "数字货币", "pct": 5.65},
+        {"name": "没有涨幅的概念", "pct": None},
+    ]
+
+    same = primary_theme(
+        [
+            {"cid": "1", "name": "电子身份证"},
+            {"cid": "3", "name": "数据安全"},
+            {"cid": "4", "name": "华为鲲鹏"},
+            {"cid": "6", "name": "没有涨幅的概念"},
+        ],
+        [
+            {"id": "ths_1", "name": "电子身份证", "pct": 9.1},
+            {"id": "ths_3", "name": "数据安全", "pct": 6.24},
+            {"id": "ths_4", "name": "华为鲲鹏", "pct": 5.83},
+        ],
+        {"id": "ths_1", "name": "电子身份证"},
+    )
+    assert roles(same) == [
+        ("both", "电子身份证"),
+        ("extra", "数据安全"),
+        ("extra", "华为鲲鹏"),
+    ]
+    assert same["others"] == [{"name": "没有涨幅的概念", "pct": None}]
+
+    market = primary_theme(concepts, catalog)
+    assert roles(market) == [
+        ("hot", "MLOps概念"),
+        ("extra", "数据安全"),
+        ("extra", "华为鲲鹏"),
+    ]
+    assert [item["name"] for item in market["others"]] == ["数字货币", "电子身份证", "没有涨幅的概念"]
+
+    only_two = primary_theme(
+        [
+            {"cid": "1", "name": "电子身份证"},
+            {"cid": "6", "name": "没有涨幅的概念"},
+        ],
+        catalog,
+        {"id": "ths_1", "name": "电子身份证"},
+    )
+    assert roles(only_two) == [("both", "电子身份证")]
+    assert only_two["others"] == [{"name": "没有涨幅的概念", "pct": None}]
 
 
 def test_shenwan_level3_requires_the_2021_catalog():

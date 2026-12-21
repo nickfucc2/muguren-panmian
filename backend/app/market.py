@@ -1705,7 +1705,7 @@ async def attach_stock_themes(
     node: str | None = None,
     board_name: str | None = None,
 ) -> None:
-    """给成分股挂上同花顺题材：相关和今日涨幅最高各一条，相同则只留一条。失败时留空。"""
+    """给成分股挂上同花顺题材：先留相关和今日涨幅最高，再按涨幅补到最多三条。失败时留空。"""
     if not rows:
         return
     try:
