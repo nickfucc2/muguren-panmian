@@ -463,17 +463,17 @@ export default function App() {
   const drawerRow = drawer ? visibleStocks?.items.find((row) => row.code === drawer.code) : undefined
   const drawerLeader = openedInBoard && visibleStocks?.leader_code
     ? visibleStocks.leader_code === drawer?.code
-    : mode === "watch"
+    : mode === "watch" || mode === "market"
       ? drawerRow?.compare_leader ?? null
       : null
   const drawerIndustryPct = openedInBoard
     ? visibleStocks?.industry_pct ?? null
-    : mode === "watch"
+    : mode === "watch" || mode === "market"
       ? drawerRow?.compare_pct ?? null
       : null
   const drawerIndustryName = openedInBoard
     ? selection?.name || ""
-    : mode === "watch"
+    : mode === "watch" || mode === "market"
       ? drawerRow?.compare_board || ""
       : ""
 

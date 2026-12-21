@@ -33,6 +33,8 @@ const EXTRA_COLUMNS: { key: SortKey; label: string; title?: string }[] = [
   { key: "amount_rank", label: "成交额序", title: "当前结果里按成交额的名次，不是全市场人气榜。" },
 ]
 
+const RENDER_STEP = 120
+
 function read(row: Stock, key: SortKey): number | string | null {
   if (key === "score") return row.score
   return row[key]
@@ -173,7 +175,9 @@ export function StockTable({
   const [localMarket, setLocalMarket] = useState<MarketFilter>("all")
   const [moreCols, setMoreCols] = useState(false)
   const [flashCode, setFlashCode] = useState<string | null>(null)
+  const [visibleCount, setVisibleCount] = useState(RENDER_STEP)
   const focusRef = useRef<HTMLTableRowElement | null>(null)
+  const scrollerRef = useRef<HTMLDivElement | null>(null)
   const columns = moreCols ? [...CORE_COLUMNS, ...EXTRA_COLUMNS] : CORE_COLUMNS
 
   const rows = useMemo(() => {
@@ -203,6 +207,20 @@ export function StockTable({
     })
     return decorated
   }, [list, minPct, minTurn, hideSt, localMarket, mode, sort])
+
+  const visibleRows = rows.length > RENDER_STEP ? rows.slice(0, visibleCount) : rows
+
+  useEffect(() => {
+    setVisibleCount(RENDER_STEP)
+    if (scrollerRef.current) scrollerRef.current.scrollTop = 0
+  }, [list?.scope, list?.node, minPct, minTurn, hideSt, localMarket, mode, sort, moreCols])
+
+  useEffect(() => {
+    if (!focusCode) return
+    const index = rows.findIndex((row) => row.code === focusCode)
+    if (index < 0) return
+    setVisibleCount((current) => Math.max(current, index + 8))
+  }, [focusCode, rows])
 
   useEffect(() => {
     if (!focusCode) return
@@ -267,7 +285,12 @@ export function StockTable({
           )}
           <span>
             {mode === "watch" ? "自选" : mode === "strategy" ? "策略选股" : boardName || "个股"}
-            {summary && <span className="ml-2 text-[12px] text-muted">涨 {summary.up} / 跌 {summary.down} / 平 {summary.flat}</span>}
+            {summary && (
+              <span className="ml-2 text-[12px] text-muted">
+                {rows.length !== summary.count ? `筛选 ${rows.length} / 共 ${summary.count} 只` : `共 ${summary.count} 只`}
+                {` · 涨 ${summary.up} / 跌 ${summary.down} / 平 ${summary.flat}`}
+              </span>
+            )}
           </span>
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-1.5 text-[12px]">
@@ -314,7 +337,15 @@ export function StockTable({
         {list?.industry_note ? ` 板块比较：${list.industry_note}。` : ""}
         {error ? ` ${error}` : ""}
       </p>
-      <div className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
+      <div
+        ref={scrollerRef}
+        className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto"
+        onScroll={(event) => {
+          const node = event.currentTarget
+          if (node.scrollTop + node.clientHeight < node.scrollHeight - 240) return
+          setVisibleCount((current) => (current >= rows.length ? current : current + RENDER_STEP))
+        }}
+      >
         <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1240px]" : "min-w-[980px]"}`}>
           <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
             <tr>
@@ -343,7 +374,7 @@ export function StockTable({
             </tr>
           </thead>
           <tbody>
-            {rows.map((row) => (
+            {visibleRows.map((row) => (
               <tr
                 key={row.code}
                 ref={row.code === flashCode || row.code === focusCode ? focusRef : undefined}
@@ -398,6 +429,13 @@ export function StockTable({
                 </td>
               </tr>
             ))}
+            {visibleRows.length < rows.length && (
+              <tr>
+                <td colSpan={colSpan} className="px-3 py-2 text-[12px] text-muted">
+                  已显示 {visibleRows.length} / {rows.length} 只，继续向下滚动加载其余。
+                </td>
+              </tr>
+            )}
             {rows.length === 0 && (
               <tr>
                 <td colSpan={colSpan} className="px-3 py-8 text-sm text-muted">

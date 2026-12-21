@@ -157,6 +157,19 @@ CONCEPT_SCREEN = 12
 THEME_MEMBER_TTL = 6 * 3600
 THEME_FAIL_COOLDOWN = 50
 THEME_FETCH_CONCURRENCY = 4
+SINA_PAGE_SIZE = 100
+SINA_PAGE_CONCURRENCY = 6
+TENCENT_QUOTE_CONCURRENCY = 8
+MARKET_SINA_TTL_ACTIVE = 90
+MARKET_SINA_TTL_IDLE = 180
+MARKET_NODE_NAMES = {
+    "hs_a": "全市场",
+    "sh_a": "沪市A股",
+    "sz_a": "深市A股",
+    "cyb": "创业板",
+    "kcb": "科创板",
+    "hs_bjs": "北交所",
+}
 HOT_CONCEPT_TTL = 60
 HOT_CONCEPT_FAIL_COOLDOWN = 45
 HOT_CONCEPT_FETCH_CONCURRENCY = 6
@@ -200,6 +213,8 @@ class Hub:
         self.em_host: str | None = None
         self.board_meta: dict[str, dict] = {}
         self.sw_members: dict[str, tuple[float, list, bool]] = {}
+        # 全市场新浪底稿。报价刷新走腾讯，名单不必每 5 秒重翻几十页。
+        self.market_members: dict[str, tuple[float, list, bool]] = {}
         self.ths_plate_quotes: dict[str, tuple[float, dict]] = {}
         self.ths_leader_pages: dict[str, tuple[float, list]] = {}
         self.ths_member_tasks: dict[str, asyncio.Task] = {}
@@ -2293,6 +2308,28 @@ async def _sina_page(hub: Hub, node: str, page: int, num: int, sort: str):
     return payload
 
 
+async def _sina_node_count(hub: Hub, node: str) -> int | None:
+    try:
+        payload = await _json(
+            hub,
+            "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeStockCount",
+            {"node": node},
+            8,
+            "新浪行情",
+        )
+    except (UpstreamError, ValueError, TypeError):
+        return None
+    if isinstance(payload, bool):
+        return None
+    if isinstance(payload, int):
+        return payload if payload >= 0 else None
+    if isinstance(payload, float) and payload.is_integer():
+        return int(payload)
+    if isinstance(payload, str) and payload.strip().isdigit():
+        return int(payload.strip())
+    return None
+
+
 async def _sina_stocks(hub: Hub, node: str, pages: int, num: int, sort: str) -> tuple[list[dict], bool]:
     """先拉第 1 页，若还有下一页则并行拉剩余页，缩短串行等待。"""
     first = await _sina_page(hub, node, 1, num, sort)
@@ -2334,15 +2371,105 @@ async def _sina_stocks(hub: Hub, node: str, pages: int, num: int, sort: str) -> 
     return rows, truncated
 
 
+def _parse_sina_page_rows(payload: list, seen: set[str], rows: list[dict]) -> int:
+    fresh = 0
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        parsed = parse_sina_stock(item)
+        if parsed is None or parsed["code"] in seen:
+            continue
+        seen.add(parsed["code"])
+        rows.append(parsed)
+        fresh += 1
+    return fresh
+
+
+async def _sina_market_stocks(hub: Hub, node: str) -> tuple[list[dict], bool]:
+    """按代码翻完该市场节点的全部页。新浪单页最多 100 条，不能再按涨幅截前 100。"""
+    num = SINA_PAGE_SIZE
+    sort = "symbol"
+    count = await _sina_node_count(hub, node)
+    semaphore = asyncio.Semaphore(SINA_PAGE_CONCURRENCY)
+
+    async def fetch_page(page: int) -> list:
+        async with semaphore:
+            last_error: Exception | None = None
+            for _attempt in range(2):
+                try:
+                    payload = await _sina_page(hub, node, page, num, sort)
+                    if not isinstance(payload, list):
+                        raise UpstreamError("新浪行情", "成分股格式异常")
+                    return payload
+                except UpstreamError as exc:
+                    last_error = exc
+            raise last_error or UpstreamError("新浪行情", "全市场行情查询失败")
+
+    rows: list[dict] = []
+    seen: set[str] = set()
+    truncated = False
+    if count and count > 0:
+        pages = max(1, (count + num - 1) // num)
+        payloads = await asyncio.gather(*[fetch_page(page) for page in range(1, pages + 1)])
+        for payload in payloads:
+            if payload:
+                _parse_sina_page_rows(payload, seen, rows)
+        last = payloads[-1] if payloads else []
+        next_page = pages + 1
+        while last and len(last) >= num and next_page <= 80:
+            last = await fetch_page(next_page)
+            if last:
+                _parse_sina_page_rows(last, seen, rows)
+            next_page += 1
+        if len(rows) < count or (last and len(last) >= num):
+            truncated = True
+        return rows, truncated
+
+    page = 1
+    while page <= 80:
+        batch = list(range(page, min(page + SINA_PAGE_CONCURRENCY, 81)))
+        payloads = await asyncio.gather(*[fetch_page(item) for item in batch])
+        stop = False
+        for payload in payloads:
+            if not payload:
+                stop = True
+                break
+            fresh = _parse_sina_page_rows(payload, seen, rows)
+            if fresh == 0 or len(payload) < num:
+                stop = True
+                break
+        if stop:
+            break
+        page += len(batch)
+    else:
+        truncated = True
+    return rows, truncated
+
+
+async def _market_base_rows(hub: Hub, node: str) -> tuple[list[dict], bool]:
+    info = session_info()
+    ttl = MARKET_SINA_TTL_ACTIVE if info["active"] else MARKET_SINA_TTL_IDLE
+    cached = hub.market_members.get(node)
+    if cached and time.monotonic() - cached[0] < ttl:
+        return [dict(row) for row in cached[1]], cached[2]
+    rows, truncated = await _sina_market_stocks(hub, node)
+    if not rows:
+        raise UpstreamError("新浪行情", "全市场名单是空的")
+    hub.market_members[node] = (time.monotonic(), rows, truncated)
+    return [dict(row) for row in rows], truncated
+
+
 async def _enrich_tencent(hub: Hub, rows: list[dict]) -> None:
     symbols = [tencent_symbol(row["code"]) for row in rows]
     if not symbols:
         return
     chunks = [symbols[offset:offset + 40] for offset in range(0, len(symbols), 40)]
+    semaphore = asyncio.Semaphore(TENCENT_QUOTE_CONCURRENCY)
 
     async def one(chunk: list[str]) -> list[dict]:
-        text = await _request(hub, "https://qt.gtimg.cn/q=" + ",".join(chunk), None, 8, "腾讯行情", "gbk")
-        return parse_tencent_quotes(text)
+        async with semaphore:
+            text = await _request(hub, "https://qt.gtimg.cn/q=" + ",".join(chunk), None, 8, "腾讯行情", "gbk")
+            return parse_tencent_quotes(text)
 
     results = await asyncio.gather(*[one(chunk) for chunk in chunks], return_exceptions=True)
     found: dict[str, dict] = {}
@@ -2783,25 +2910,26 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 elif str(node).startswith("ths_"):
                     await _ensure_concept_meta(hub, node)
             if scope == "market":
-                pages = 1
-            elif str(node).startswith("sw3_"):
-                pages = 4
-            elif str(node).startswith("sw"):
-                pages = 8
+                rows, truncated = await _market_base_rows(hub, str(node))
             else:
-                pages = 4
-            num = 100
-            sort = "symbol" if str(node).startswith(("sw", "ths_", "gn_", "chgn_")) else "changepercent"
-            cached = hub.sw_members.get(node or "")
-            if cached and time.monotonic() - cached[0] < 150:
-                rows, truncated = cached[1], cached[2]
-            elif str(node).startswith("ths_"):
-                cid = str(node).split("_", 1)[1]
-                rows, truncated = await _ths_concept_members(hub, cid)
-            else:
-                rows, truncated = await _sina_stocks(hub, node, pages, num, sort)
-                if str(node).startswith("sw"):
-                    hub.sw_members[node] = (time.monotonic(), rows, truncated)
+                if str(node).startswith("sw3_"):
+                    pages = 4
+                elif str(node).startswith("sw"):
+                    pages = 8
+                else:
+                    pages = 4
+                num = 100
+                sort = "symbol" if str(node).startswith(("sw", "ths_", "gn_", "chgn_")) else "changepercent"
+                cached = hub.sw_members.get(node or "")
+                if cached and time.monotonic() - cached[0] < 150:
+                    rows, truncated = cached[1], cached[2]
+                elif str(node).startswith("ths_"):
+                    cid = str(node).split("_", 1)[1]
+                    rows, truncated = await _ths_concept_members(hub, cid)
+                else:
+                    rows, truncated = await _sina_stocks(hub, node, pages, num, sort)
+                    if str(node).startswith("sw"):
+                        hub.sw_members[node] = (time.monotonic(), rows, truncated)
             # 缓存里只留成分或新浪底稿。补行情和打分改副本，避免把旧价格写回缓存。
             rows = [dict(row) for row in rows]
             try:
@@ -2827,9 +2955,31 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
                 industry_pct = None
                 industry_note = None
                 leader = None
-                board_name = (meta or {}).get("name") or ("沪深A股涨幅前排" if node == "hs_a" else node)
+                board_name = (meta or {}).get("name") or MARKET_NODE_NAMES.get(str(node), str(node))
             if scope == "market":
-                slice_note = "只取该市场涨幅排序的前 100 只，不是全市场逐只打分。相对行业强度不计。"
+                try:
+                    contexts = await _watch_adapt_contexts(hub, [row["code"] for row in rows], None)
+                except (UpstreamError, ValueError):
+                    contexts = {}
+                compared = sum(1 for code in contexts if contexts[code].get("industry_pct") is not None)
+                if truncated:
+                    slice_note = (
+                        f"已取该市场 {len(rows)} 只，名单可能还不完整。"
+                        "适配度按各股所属申万一级对齐成分股算法；对不上行业的股票相对强度不计。"
+                        "成交额序按当前结果排名。量比来自腾讯行情。"
+                    )
+                elif compared:
+                    slice_note = (
+                        f"覆盖该市场全部 {len(rows)} 只。"
+                        "适配度按各股所属申万一级对齐成分股算法；对不上行业的股票相对强度不计。"
+                        "成交额序按当前结果排名。量比来自腾讯行情。"
+                    )
+                else:
+                    slice_note = (
+                        f"覆盖该市场全部 {len(rows)} 只。"
+                        "暂时对不上申万一级均涨幅，适配度只按个股可得字段计算。"
+                        "成交额序按当前结果排名。量比来自腾讯行情。"
+                    )
             elif str(node).startswith("sw3_") and truncated:
                 slice_note = "申万三级成分较多，这里最多展示前 400 只。量比来自腾讯行情。"
             elif str(node).startswith("sw3_"):
@@ -2865,7 +3015,7 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
             industry_note,
             leader,
             node if scope == "board" else None,
-            contexts=contexts if scope == "codes" else None,
+            contexts=contexts if scope in {"codes", "market"} else None,
         )
         await _attach_level3(hub, rows, node if scope in {"board", "codes"} else None)
         if early_level3 is not None:
