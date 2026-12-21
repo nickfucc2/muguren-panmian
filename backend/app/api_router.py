@@ -11,7 +11,7 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 
 from app.cache import UpstreamError
-from app.clock import session_info
+from app.clock import now_sh, session_info
 from app.market import (
     Hub,
     board_public,
@@ -22,6 +22,7 @@ from app.market import (
     get_board_ladder,
     get_global,
     get_indices,
+    get_market_turnover,
     get_hot,
     get_lhb,
     get_limits,
@@ -35,6 +36,7 @@ from app.market import (
     stock_public,
 )
 from app.score import spec_payload
+from app.turnover import empty_turnover
 
 HubGetter = Callable[[Request], Hub]
 
@@ -71,6 +73,15 @@ def build_api_router(hub_of: HubGetter) -> APIRouter:
             return fail(exc)
         payload = {**data, "session": session_info()["label"]}
         return ok(payload, stale, "腾讯行情")
+
+    @router.get("/turnover")
+    async def turnover(request: Request):
+        # 独立于 /indices：K 线失败或变慢时，指数条照常返回。
+        try:
+            data, stale = await get_market_turnover(hub_of(request))
+        except Exception:
+            data, stale = empty_turnover(now_sh()), False
+        return ok(data, stale, "腾讯行情 + 新浪5分钟K线")
 
     @router.get("/global")
     async def global_indices(request: Request):

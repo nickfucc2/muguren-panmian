@@ -7,7 +7,7 @@ import { SidePanel } from "./components/SidePanel"
 import { StockDrawer } from "./components/StockDrawer"
 import { StockTable } from "./components/StockTable"
 import { TopBar } from "./components/TopBar"
-import type { Board, Breadth, GlobalQuote, Indices, SearchHit, Selection, Session, Spec, StockList } from "./types"
+import type { Board, Breadth, GlobalQuote, Indices, SearchHit, Selection, Session, Spec, StockList, Turnover } from "./types"
 import { loadWatchlist, saveWatchlist } from "./watchlist"
 
 function messageOf(err: unknown) {
@@ -17,6 +17,7 @@ function messageOf(err: unknown) {
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
   const [indices, setIndices] = useState<Indices | null>(null)
+  const [turnover, setTurnover] = useState<Turnover | null>(null)
   const [globals, setGlobals] = useState<GlobalQuote[]>([])
   const [breadth, setBreadth] = useState<Breadth | null>(null)
   const [boards, setBoards] = useState<Board[]>([])
@@ -124,6 +125,30 @@ export default function App() {
         if (!dead) setErrors((prev) => ({ ...prev, indices: messageOf(err) }))
       } finally {
         if (!dead) setBusy(false)
+      }
+      if (!dead) timer = window.setTimeout(run, indexEvery * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [indexEvery, phase])
+
+  useEffect(() => {
+    if (!indexEvery) return
+    let dead = false
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      try {
+        const res = await api<Turnover>("/api/turnover")
+        if (!dead) setTurnover(res.data)
+      } catch {
+        // 成交额失败不影响指数条，保留上一次成功的值。
       }
       if (!dead) timer = window.setTimeout(run, indexEvery * 1000)
     }
@@ -530,6 +555,7 @@ export default function App() {
         <IndexStrip
           items={indices?.items || []}
           error={errors.indices}
+          turnover={turnover}
           globalItems={globals}
           globalError={errors.global}
           breadth={breadth}
