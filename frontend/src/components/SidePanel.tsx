@@ -123,7 +123,12 @@ function LimitPoolRow({
       <span className="shrink-0 whitespace-nowrap">{row.name}</span>
       {row.board_label ? <span className="shrink-0 text-[11px] text-gold">{row.board_label}</span> : null}
       {reason ? (
-        <span className="min-w-0 flex-1 truncate text-[11px] text-muted" title={reason}>{reason}</span>
+        <span className="group/reason relative min-w-0 flex-1">
+          <span className="block truncate text-[11px] text-muted" title={reason}>{reason}</span>
+          <span className="pointer-events-none absolute left-0 top-full z-30 mt-0.5 hidden max-w-[18rem] whitespace-normal break-words rounded border border-line bg-panel-2 px-1.5 py-1 text-[11px] leading-4 text-paper shadow group-hover/reason:block">
+            {reason}
+          </span>
+        </span>
       ) : (
         <span className="min-w-0 flex-1" />
       )}
