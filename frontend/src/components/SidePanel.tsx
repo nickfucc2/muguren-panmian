@@ -1,11 +1,55 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
-import type { BoardLadder, Flow, Hot, HotColumn, HotItem, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
+import type { BoardLadder, Flow, Hot, HotColumn, HotConcept, HotItem, HotMerged, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
 import { ScoreMark } from "./ScoreMark"
 
 const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "热榜"] as const
 type Tab = (typeof TABS)[number]
+
+function hotNoteText(row: { note_kind?: string; reason?: string | null; board_label?: string | null; concepts?: HotConcept[] }): string {
+  if (row.note_kind === "limit") {
+    return [row.board_label, (row.reason || "").trim()].filter(Boolean).join(" ")
+  }
+  if (row.note_kind === "concept") {
+    return (row.concepts || [])
+      .map((item) => `${item.name} ${pct(item.pct)}`)
+      .join(" · ")
+  }
+  return ""
+}
+
+function HotNote({
+  row,
+}: {
+  row: { note_kind?: string; reason?: string | null; board_label?: string | null; concepts?: HotConcept[] }
+}) {
+  const full = hotNoteText(row)
+  if (!full) return <span className="min-w-0" />
+  return (
+    <span className="group/hotnote relative min-w-0">
+      <span className="block truncate text-[11px] leading-4 text-muted" title={full}>
+        {row.note_kind === "limit" ? (
+          <>
+            {row.board_label ? <span className="mr-1 text-gold">{row.board_label}</span> : null}
+            {(row.reason || "").trim()}
+          </>
+        ) : (
+          (row.concepts || []).map((item, index) => (
+            <span key={`${item.name}-${index}`}>
+              {index > 0 ? <span className="text-muted/70"> · </span> : null}
+              <span>{item.name}</span>
+              <span className={`num ml-0.5 ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
+            </span>
+          ))
+        )}
+      </span>
+      <span className="pointer-events-none absolute left-0 top-full z-30 mt-0.5 hidden max-w-[22rem] whitespace-normal break-words rounded border border-line bg-panel-2 px-1.5 py-1 text-[11px] leading-4 text-paper shadow group-hover/hotnote:block">
+        {full}
+      </span>
+    </span>
+  )
+}
 
 function HotRankRow({
   item,
@@ -315,6 +359,8 @@ export function SidePanel({
         if (dead) return
         setHot(res.data)
         setHotError("")
+        if (!dead) timer = window.setTimeout(run, res.data.notes_pending ? 1200 : heavy * 1000)
+        return
       } catch (err) {
         if (!dead) setHotError(err instanceof Error ? err.message : "热榜加载失败")
       }
@@ -626,25 +672,27 @@ export function SidePanel({
             )}
             {hotView === "merged" && (
               <div className="px-1 pb-2">
-                <div className="grid grid-cols-[minmax(0,1.2fr)_repeat(3,2.2rem)_3.2rem] gap-1 border-b border-line px-2 py-1 text-[10px] text-muted">
+                <div className="grid grid-cols-[minmax(4.6rem,5.8rem)_minmax(0,1fr)_repeat(3,2.2rem)_3.2rem] gap-1 border-b border-line px-2 py-1 text-[10px] text-muted">
                   <span>股票</span>
+                  <span>原因 / 概念</span>
                   <span className="text-center">东财</span>
                   <span className="text-center">股吧</span>
                   <span className="text-center">同花</span>
                   <span className="text-right">适配度</span>
                 </div>
                 <ul>
-                  {(hot?.merged || []).map((row) => (
+                  {(hot?.merged || []).map((row: HotMerged) => (
                     <li key={row.code}>
                       <button
                         type="button"
-                        className="grid w-full grid-cols-[minmax(0,1.2fr)_repeat(3,2.2rem)_3.2rem] items-center gap-1 px-2 py-1.5 text-left hover:bg-panel-2"
+                        className="grid w-full grid-cols-[minmax(4.6rem,5.8rem)_minmax(0,1fr)_repeat(3,2.2rem)_3.2rem] items-center gap-1 px-2 py-1.5 text-left hover:bg-panel-2"
                         onClick={() => onOpen(row.code, row.name)}
                       >
                         <span className="min-w-0">
                           <span className="block truncate text-[12px]">{row.name}</span>
                           <span className={`num text-[11px] ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
                         </span>
+                        <HotNote row={row} />
                         <span className="num text-center text-[11px] text-muted">{row.eastmoney ?? "—"}</span>
                         <span className="num text-center text-[11px] text-muted">{row.guba ?? "—"}</span>
                         <span className="num text-center text-[11px] text-muted">{row.ths ?? "—"}</span>

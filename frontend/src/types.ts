@@ -335,6 +335,12 @@ export interface Unusual {
   errors: string[]
 }
 
+export interface HotConcept {
+  name: string
+  pct: number | null
+  code?: string
+}
+
 export interface HotItem {
   rank: number | null
   code: string
@@ -344,6 +350,10 @@ export interface HotItem {
   hint?: string | null
   score?: number | null
   adapt?: Adapt | null
+  note_kind?: "limit" | "concept" | ""
+  reason?: string | null
+  board_label?: string | null
+  concepts?: HotConcept[]
 }
 
 export interface HotColumn {
@@ -363,6 +373,10 @@ export interface HotMerged {
   hit: number
   score?: number | null
   adapt?: Adapt | null
+  note_kind?: "limit" | "concept" | ""
+  reason?: string | null
+  board_label?: string | null
+  concepts?: HotConcept[]
 }
 
 export interface Hot {
@@ -371,6 +385,7 @@ export interface Hot {
   errors: string[]
   note: string
   node?: string | null
+  notes_pending?: boolean
 }
 
 export interface Spec {
