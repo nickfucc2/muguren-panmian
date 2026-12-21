@@ -11,8 +11,12 @@ from app.hithink import (
     hithink_get,
     hot_stock_items,
     hot_stock_params,
+    limit_up_pool_params,
     merge_lhb_reasons,
+    official_limit_up_pages,
+    official_limit_up_reasons,
     resolve_concept_thscode,
+    shanghai_midnight_ms,
 )
 from app.market import (
     Hub,
@@ -20,6 +24,7 @@ from app.market import (
     _pool_sort,
     _ths_concept_members,
     _zt,
+    get_limits,
     get_lhb,
     get_stock_list,
 )
@@ -685,3 +690,153 @@ def test_lhb_without_key_or_on_failure_stays_on_eastmoney_today():
     failed = asyncio.run(run("unit-test-token", boom))
     assert failed["source"] == "东方财富龙虎榜"
     assert failed["items"][0]["reason"] == "日涨幅偏离值达到7%"
+
+
+def test_official_limit_up_reason_uses_code_and_ignores_continue_text():
+    assert shanghai_midnight_ms("2026-12-21") == shanghai_midnight_ms("20261221")
+    params = limit_up_pool_params("20261221", 2, 500)
+    assert params["page"] == 2
+    assert params["size"] == 200
+    assert params["date_ms"] == shanghai_midnight_ms("20261221")
+    reasons = official_limit_up_reasons({
+        "item": [
+            {
+                "ticker": "002212",
+                "thscode": "002212.SZ",
+                "limit_up_reason": "AI安全+智算云",
+                "continue_day_text": "1连板",
+            },
+            {"ticker": "002212", "limit_up_reason": "不应覆盖"},
+            {"ticker": "600000", "limit_up_reason": None},
+            {"thscode": "bad", "limit_up_reason": "无效"},
+        ]
+    })
+    assert reasons == {"002212": "AI安全+智算云"}
+    assert official_limit_up_pages({"pagination": {"pages": 3}}) == 3
+    assert official_limit_up_pages({"pagination": {"pages": 99}}) == 5
+
+
+def _limit_pools():
+    zt = {
+        "total": 1,
+        "quote_date": "2026-12-21",
+        "rows": [{
+            "code": "002212",
+            "name": "天融信",
+            "pct": 10.06,
+            "boards": 1,
+            "days": 4,
+            "count_in_days": 2,
+            "first_time": "10:52:00",
+            "industry": "软件开发",
+        }],
+    }
+    empty = {"total": 0, "quote_date": "2026-12-21", "rows": []}
+    return {"zt": zt, "zb": empty, "dt": empty}
+
+
+def test_limits_merge_official_reason_and_keep_days_boards():
+    import app.market as market
+
+    async def fake_pools(hub):
+        return _limit_pools()
+
+    async def fake_date(hub):
+        return "20261221"
+
+    async def fake_catalog(hub):
+        return []
+
+    async def fake_get(http, path, params=None, timeout=12.0):
+        assert path == market.LIMIT_UP_POOL_PATH
+        assert params["date_ms"] == shanghai_midnight_ms("20261221")
+        return {
+            "pagination": {"pages": 1},
+            "item": [{
+                "ticker": "002212",
+                "limit_up_reason": "AI安全+智算云+千万级中标",
+                "continue_day_text": "1连板",
+            }],
+        }
+
+    async def forbid_public(*args, **kwargs):
+        raise AssertionError("官方已有原因时不应再拉公开涨停揭秘")
+
+    async def scenario():
+        hub = Hub()
+        saved = _patch(
+            market,
+            get_pools=fake_pools,
+            _pool_date=fake_date,
+            _load_catalog=fake_catalog,
+            hithink_api_key=lambda: "unit-test-token",
+            hithink_get=fake_get,
+            _ths_limit_up_reasons=forbid_public,
+        )
+        try:
+            data, _stale = await get_limits(hub)
+        finally:
+            _restore(market, saved)
+            await hub.aclose()
+        return data
+
+    data = asyncio.run(scenario())
+    row = data["zt"][0]
+    assert row["board_label"] == "4天2板"
+    assert row["reason"] == "AI安全+智算云+千万级中标"
+    assert "1连板" not in row["reason"]
+    assert "同花顺官方涨停原因" in data["source"]
+    assert "unit-test-token" not in str(data)
+
+
+def test_limits_without_key_or_reason_failure_still_returns_pool():
+    import app.market as market
+
+    async def fake_pools(hub):
+        return _limit_pools()
+
+    async def fake_date(hub):
+        return "20261221"
+
+    async def fake_catalog(hub):
+        return []
+
+    async def public_ok(hub, trade_date):
+        assert trade_date == "20261221"
+        return {"002212": "公开原因"}
+
+    async def public_boom(hub, trade_date):
+        raise UpstreamError("同花顺涨停原因", "失败")
+
+    async def run(key, getter, public):
+        hub = Hub()
+        saved = _patch(
+            market,
+            get_pools=fake_pools,
+            _pool_date=fake_date,
+            _load_catalog=fake_catalog,
+            hithink_api_key=lambda: key,
+            hithink_get=getter,
+            _ths_limit_up_reasons=public,
+        )
+        try:
+            data, _stale = await get_limits(hub)
+        finally:
+            _restore(market, saved)
+            await hub.aclose()
+        return data
+
+    async def forbid(*args, **kwargs):
+        raise AssertionError("没有密钥时不应请求官方涨停池")
+
+    async def boom(*args, **kwargs):
+        raise UpstreamError("同花顺官方", "失败")
+
+    public = asyncio.run(run(None, forbid, public_ok))
+    assert public["zt"][0]["reason"] == "公开原因"
+    assert public["zt"][0]["board_label"] == "4天2板"
+    failed = asyncio.run(run("unit-test-token", boom, public_boom))
+    assert failed["zt"][0]["code"] == "002212"
+    assert failed["zt"][0]["reason"] == ""
+    assert failed["zt"][0]["board_label"] == "4天2板"
+    assert failed["source"] == "东方财富涨停专题"

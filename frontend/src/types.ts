@@ -198,6 +198,10 @@ export interface LimitRow {
   industry: string
   industry_raw?: string
   market: string
+  days?: number | null
+  count_in_days?: number | null
+  board_label?: string | null
+  reason?: string | null
 }
 
 export interface Rhythm {

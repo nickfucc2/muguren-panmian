@@ -25,6 +25,11 @@ from app.hithink import (
     LHB_PATH,
     LHB_STALE,
     LHB_TTL,
+    LIMIT_UP_MAX_PAGES,
+    LIMIT_UP_PAGE_SIZE,
+    LIMIT_UP_POOL_PATH,
+    LIMIT_UP_STALE,
+    LIMIT_UP_TTL,
     MEMBERS_STALE,
     MEMBERS_TTL,
     concept_catalog_params,
@@ -37,11 +42,15 @@ from app.hithink import (
     hot_stock_params,
     index_catalog_rows,
     lhb_params,
+    limit_up_pool_params,
     merge_lhb_reasons,
+    official_limit_up_pages,
+    official_limit_up_reasons,
     resolve_concept_thscode,
 )
 from app.parsers import (
     board_text,
+    days_boards_text,
     downsample,
     fnum,
     is_st_name,
@@ -64,6 +73,7 @@ from app.parsers import (
     parse_tencent_quotes,
     parse_ths_concept_stocks,
     parse_ths_gn_section,
+    parse_ths_limit_up_reasons,
     parse_ths_stock_concepts,
     primary_theme,
     dedupe_moves,
@@ -2434,44 +2444,154 @@ async def get_stock_detail(hub: Hub, code: str, industry_pct: float | None, lead
     return await hub.store.fetch(f"detail:{code}:{industry_pct}:{leader}", ttl_for("stocks", info), factory, stale=120)
 
 
+THS_LIMIT_UP_POOL_URL = "https://data.10jqka.com.cn/dataapi/limit_up/limit_up_pool"
+THS_LIMIT_UP_FIELDS = "199112,10,9001,330323,330324,330325,9002,330329,133971,133970,1968584,3475914,9003,9004"
+
+
+def _decorate_limit_row(row: dict, reason: str = "") -> dict:
+    return {
+        **row,
+        "board_label": days_boards_text(row),
+        "reason": reason,
+    }
+
+
+async def _official_limit_up_reasons(hub: Hub, trade_date: str) -> dict[str, str]:
+    reasons: dict[str, str] = {}
+    pages = 1
+    page = 1
+    while page <= pages:
+        data = await hithink_get(
+            hub.http,
+            LIMIT_UP_POOL_PATH,
+            limit_up_pool_params(trade_date, page, LIMIT_UP_PAGE_SIZE),
+            timeout=6.0,
+        )
+        reasons.update(official_limit_up_reasons(data))
+        if page == 1:
+            pages = official_limit_up_pages(data)
+        page += 1
+        if page > LIMIT_UP_MAX_PAGES:
+            break
+    return reasons
+
+
+async def _ths_limit_up_reasons(hub: Hub, trade_date: str) -> dict[str, str]:
+    reasons: dict[str, str] = {}
+    pages = 1
+    page = 1
+    date = str(trade_date or "").replace("-", "")
+    while page <= pages and page <= LIMIT_UP_MAX_PAGES:
+        payload = await _json(
+            hub,
+            THS_LIMIT_UP_POOL_URL,
+            {
+                "page": page,
+                "limit": 100,
+                "filter": "HS,GEM2STAR,ST,NEW",
+                "date": date,
+                "field": THS_LIMIT_UP_FIELDS,
+                "order_field": "330324",
+                "order_type": 0,
+            },
+            5,
+            "同花顺涨停原因",
+        )
+        chunk, pages = parse_ths_limit_up_reasons(payload)
+        reasons.update(chunk)
+        page += 1
+    return reasons
+
+
+async def _limit_up_reason_map(hub: Hub, trade_date: str) -> tuple[dict[str, str], str]:
+    """涨停原因优先同花顺官方接口。没密钥或官方失败时，再用同花顺公开涨停揭秘。都没有就留空。"""
+
+    async def factory():
+        if hithink_api_key():
+            try:
+                official = await _official_limit_up_reasons(hub, trade_date)
+                if official:
+                    return {"reasons": official, "source": "同花顺官方涨停原因"}
+            except (UpstreamError, ValueError):
+                pass
+        public = await _ths_limit_up_reasons(hub, trade_date)
+        if not public:
+            raise UpstreamError("同花顺涨停原因", "涨停原因是空的")
+        return {"reasons": public, "source": "同花顺涨停原因"}
+
+    try:
+        data, _stale = await hub.store.fetch(
+            f"limit-up-reasons:{trade_date}",
+            LIMIT_UP_TTL,
+            factory,
+            stale=LIMIT_UP_STALE,
+            fail_cooldown=FAIL_COOLDOWN,
+        )
+    except (UpstreamError, ValueError):
+        return {}, ""
+    reasons = data.get("reasons") if isinstance(data, dict) else None
+    source = str(data.get("source") or "") if isinstance(data, dict) else ""
+    if not isinstance(reasons, dict):
+        return {}, ""
+    return reasons, source
+
+
 async def get_limits(hub: Hub) -> tuple[dict, bool]:
     info = session_info()
 
     async def factory():
-        pools = await get_pools(hub)
+        date_task = asyncio.create_task(_pool_date(hub))
+        pools_task = asyncio.create_task(get_pools(hub))
+        catalog_task = asyncio.create_task(_load_catalog(hub))
+        trade_date = await date_task
+        reasons_task = asyncio.create_task(_limit_up_reason_map(hub, trade_date))
+        pools = await pools_task
+        try:
+            reasons, reason_source = await reasons_task
+        except Exception:
+            reasons, reason_source = {}, ""
         names: set[str] = set()
         try:
-            catalog = await _load_catalog(hub)
+            catalog = await catalog_task
             names = {
                 str(row.get("name") or "")
                 for row in catalog
                 if str(row.get("id") or "").startswith("sw2_") and "申万二级" in str(row.get("path") or "")
             }
-        except UpstreamError:
+        except Exception:
             names = set()
+            if not catalog_task.done():
+                catalog_task.cancel()
 
-        def label_rows(rows: list[dict]) -> list[dict]:
+        def label_rows(rows: list[dict], with_reason: bool) -> list[dict]:
             labeled = []
             for row in rows:
                 raw = row.get("industry") or ""
                 full = expand_truncated_sw2(raw, names) if names else raw
-                labeled.append({**row, "industry": full or "未分类", "industry_raw": raw})
+                reason = reasons.get(str(row.get("code") or ""), "") if with_reason else ""
+                labeled.append(_decorate_limit_row({**row, "industry": full or "未分类", "industry_raw": raw}, reason))
             return labeled
 
-        zt_rows = label_rows(pools["zt"]["rows"])
+        zt_rows = label_rows(pools["zt"]["rows"], True)
         ladder = ladder_groups(zt_rows)
+        note = "分类是涨停池里的申万二级简称。能唯一对上申万2021二级全称的已补全，对上多家的保留原文。"
+        if any(row.get("reason") for row in zt_rows):
+            note += "涨停原因来自同花顺，按股票代码合并。"
+        source = "东方财富涨停专题"
+        if reason_source:
+            source = f"{source} + {reason_source}"
         return {
             "quote_date": pools["zt"].get("quote_date"),
             "zt": zt_rows,
-            "zb": label_rows(pools["zb"]["rows"]),
-            "dt": label_rows(pools["dt"]["rows"]),
+            "zb": label_rows(pools["zb"]["rows"], False),
+            "dt": label_rows(pools["dt"]["rows"], False),
             "zt_total": pools["zt"].get("total"),
             "zb_total": pools["zb"].get("total"),
             "dt_total": pools["dt"].get("total"),
             "ladder": ladder,
             "review": limit_review_tables(zt_rows, ladder),
-            "source": "东方财富涨停专题",
-            "note": "分类是涨停池里的申万二级简称。能唯一对上申万2021二级全称的已补全，对上多家的保留原文。",
+            "source": source,
+            "note": note,
         }
 
     return await hub.store.fetch("limits-view", ttl_for("heavy", info), factory, stale=900, prefer_stale=True)
