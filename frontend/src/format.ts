@@ -34,6 +34,23 @@ export function yi(value: number | null | undefined): string {
   return `${(value / 1e8).toFixed(2)}亿`
 }
 
+export function turnoverAmountText(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value) || value <= 0) return "—"
+  if (value >= 1e12) return `${(value / 1e12).toFixed(2)}万亿`
+  return `${(value / 1e8).toFixed(2)}亿`
+}
+
+export function turnoverChangeYi(value: number): number {
+  return Math.round(value / 1e8)
+}
+
+export function turnoverChangeText(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—"
+  const yi = turnoverChangeYi(value)
+  if (yi === 0) return "0亿"
+  return `${yi > 0 ? "+" : ""}${yi}亿`
+}
+
 export function clock(iso: string | null | undefined): string {
   if (!iso) return "—"
   const match = iso.match(/(\d{2}:\d{2}:\d{2})/)

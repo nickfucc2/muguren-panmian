@@ -1,10 +1,45 @@
-import type { Breadth, GlobalQuote, IndexCard } from "../types"
-import { num, pct, toneClass } from "../format"
+import type { ReactNode } from "react"
+import type { Breadth, GlobalQuote, IndexCard, Turnover } from "../types"
+import { num, pct, toneClass, turnoverAmountText, turnoverChangeText, turnoverChangeYi } from "../format"
 import { Sparkline } from "./Sparkline"
+
+const INDEX_ORDER = ["sh000001", "sz399001", "sz399006", "sh000688", "bj899050"]
+const GLOBAL_ORDER = ["NDX", "DJIA", "HSI", "N225"]
+
+function byOrder<T extends { symbol: string }>(items: T[], order: string[]): T[] {
+  const ranked = order.flatMap((symbol) => items.filter((item) => item.symbol === symbol))
+  const rest = items.filter((item) => !order.includes(item.symbol))
+  return [...ranked, ...rest]
+}
+
+function Cell({
+  label,
+  children,
+  title,
+  aria,
+  divider,
+}: {
+  label: string
+  children: ReactNode
+  title?: string
+  aria: string
+  divider?: boolean
+}) {
+  return (
+    <div className="flex shrink-0 items-center" title={title || undefined}>
+      {divider && <span className="mr-2 hidden h-3.5 w-px shrink-0 bg-line/80 sm:block" aria-hidden="true" />}
+      <div className="shrink-0 leading-none" aria-label={aria}>
+        <div className="whitespace-nowrap text-[10px] text-muted">{label}</div>
+        <div className="num mt-0.5 whitespace-nowrap text-[13px] font-medium">{children}</div>
+      </div>
+    </div>
+  )
+}
 
 export function IndexStrip({
   items,
   error,
+  turnover,
   globalItems,
   globalError,
   breadth,
@@ -12,6 +47,7 @@ export function IndexStrip({
 }: {
   items: IndexCard[]
   error: string
+  turnover: Turnover | null
   globalItems: GlobalQuote[]
   globalError: string
   breadth: Breadth | null
@@ -25,33 +61,74 @@ export function IndexStrip({
   const broken = breadth?.broken
   const limitDown = breadth?.limit_down
   const brokenRate = breadth?.broken_rate == null ? null : `${breadth.broken_rate.toFixed(1)}%`
+  const turnoverReady = turnover?.amount != null && turnover.change != null && turnover.amount > 0
+  const turnoverYi = turnoverReady && turnover?.change != null ? turnoverChangeYi(turnover.change) : 0
+  const turnoverTone = !turnoverReady || turnoverYi === 0 ? "text-paper" : turnoverYi > 0 ? "text-up" : "text-down"
+  const turnoverTitle =
+    turnover?.prev_date && turnover.compare_at
+      ? `较 ${turnover.prev_date} ${turnover.compare_at}。${turnover.note || ""}`
+      : turnover?.note || ""
 
   const cards = items.length
-    ? items
+    ? byOrder(items, INDEX_ORDER)
     : Array.from({ length: 5 }, (_, index) => ({
         symbol: String(index),
         name: "指数",
         price: null,
         pct: null,
         change: null,
-        spark: [],
+        spark: [] as number[],
       }))
+  const globals = byOrder(globalItems, GLOBAL_ORDER)
 
   return (
     <section className="mt-1">
       {error && <p className="mb-1 rounded-md border border-up/40 bg-up/10 px-2 py-1 text-[12px] text-up">{error}</p>}
       <div
-        className="flex w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-md border border-line bg-panel px-2 py-1"
+        className="flex w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-md border border-line bg-panel px-2 py-1"
         title={breadth?.note || ""}
       >
-        {cards.map((item, index) => {
+        <Cell label="涨/跌/平/上涨比例" aria="涨跌平与上涨比例">
+          <span className="text-up">{upCount == null ? "—" : num(upCount, 0)}</span>
+          <span className="text-muted">/</span>
+          <span className="text-down">{downCount == null ? "—" : num(downCount, 0)}</span>
+          <span className="text-muted">/</span>
+          <span className="text-paper">{flatCount == null ? "—" : num(flatCount, 0)}</span>
+          <span className="text-muted">/</span>
+          <span className="text-up">{upRatio ?? "—"}</span>
+        </Cell>
+
+        <Cell label="涨停/炸板/跌停/炸板率" aria="涨停炸板跌停" divider>
+          <span className="text-up">{limitUp == null ? "—" : num(limitUp, 0)}</span>
+          <span className="text-muted">/</span>
+          <span className="text-[#6ec9d8]">{broken == null ? "—" : num(broken, 0)}</span>
+          <span className="text-muted">/</span>
+          <span className="text-down">{limitDown == null ? "—" : num(limitDown, 0)}</span>
+          <span className="text-muted">/</span>
+          <span className="text-gold">{brokenRate ?? "—"}</span>
+        </Cell>
+        {breadthError && <span className="shrink-0 text-[11px] text-up">{breadthError}</span>}
+
+        <Cell label="两市成交额/较昨同期" aria="两市成交额较昨同期" title={turnoverTitle} divider>
+          {turnoverReady ? (
+            <>
+              <span className="text-paper">{turnoverAmountText(turnover?.amount)}</span>
+              <span className="text-muted"> / </span>
+              <span className={turnoverTone}>{turnoverChangeText(turnover?.change)}</span>
+            </>
+          ) : (
+            <span className="text-paper">—</span>
+          )}
+        </Cell>
+
+        {cards.map((item) => {
           const up = (item.pct ?? 0) >= 0
           return (
-            <div key={item.symbol} className="flex min-w-0 items-center gap-1">
-              {index > 0 && <span className="mr-1.5 hidden h-3.5 w-px shrink-0 bg-line/80 sm:block" aria-hidden="true" />}
-              <div className="min-w-0 leading-none">
-                <div className="truncate text-[10px] text-muted">{item.name}</div>
-                <div className="mt-0.5 flex items-baseline gap-1">
+            <div key={item.symbol} className="flex shrink-0 items-center gap-1">
+              <span className="mr-1.5 hidden h-3.5 w-px shrink-0 bg-line/80 sm:block" aria-hidden="true" />
+              <div className="leading-none">
+                <div className="whitespace-nowrap text-[10px] text-muted">{item.name}</div>
+                <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
                   <span className={`num text-[13px] font-medium ${toneClass(item.pct)}`}>
                     {item.price == null ? "—" : item.price.toFixed(2)}
                   </span>
@@ -69,46 +146,24 @@ export function IndexStrip({
           )
         })}
 
-        <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1 xl:ml-auto">
-          <div className="shrink-0 leading-none" aria-label="涨跌平与上涨比例">
-            <div className="text-[10px] text-muted">涨/跌/平/上涨比例</div>
-            <div className="num mt-0.5 text-[13px] font-medium">
-              <span className="text-up">{upCount == null ? "—" : num(upCount, 0)}</span>
-              <span className="text-muted">/</span>
-              <span className="text-down">{downCount == null ? "—" : num(downCount, 0)}</span>
-              <span className="text-muted">/</span>
-              <span className="text-paper">{flatCount == null ? "—" : num(flatCount, 0)}</span>
-              <span className="text-muted">/</span>
-              <span className="text-up">{upRatio ?? "—"}</span>
+        {globalError && globals.length === 0 && <span className="shrink-0 text-[11px] text-muted">{globalError}</span>}
+        {!globalError && globals.length === 0 && <span className="shrink-0 text-[11px] text-muted">外围加载中</span>}
+        {globals.map((item) => (
+          <div key={item.symbol} className="flex shrink-0 items-center">
+            <span className="mr-2 hidden h-3.5 w-px shrink-0 bg-line/80 sm:block" aria-hidden="true" />
+            <div className="leading-none" aria-label={item.name}>
+              <div className="whitespace-nowrap text-[10px] text-muted">{item.name}</div>
+              <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
+                {item.price != null && (
+                  <span className={`num text-[13px] font-medium ${toneClass(item.pct)}`}>{item.price.toFixed(2)}</span>
+                )}
+                <span className={`num ${item.price != null ? "text-[11px]" : "text-[13px] font-medium"} ${toneClass(item.pct)}`}>
+                  {pct(item.pct)}
+                </span>
+              </div>
             </div>
           </div>
-
-          <div className="shrink-0 leading-none" aria-label="涨停炸板跌停">
-            <div className="text-[10px] text-muted">涨停/炸板/跌停/炸板率</div>
-            <div className="num mt-0.5 text-[13px] font-medium">
-              <span className="text-up">{limitUp == null ? "—" : num(limitUp, 0)}</span>
-              <span className="text-muted">/</span>
-              <span className="text-[#6ec9d8]">{broken == null ? "—" : num(broken, 0)}</span>
-              <span className="text-muted">/</span>
-              <span className="text-down">{limitDown == null ? "—" : num(limitDown, 0)}</span>
-              <span className="text-muted">/</span>
-              <span className="text-gold">{brokenRate ?? "—"}</span>
-            </div>
-          </div>
-          {breadthError && <span className="text-[11px] text-up">{breadthError}</span>}
-        </div>
-
-        <div className="hidden min-w-0 items-center gap-x-2.5 lg:flex">
-          <span className="h-3.5 w-px shrink-0 bg-line" aria-hidden="true" />
-          {globalError && <span className="text-[11px] text-muted">{globalError}</span>}
-          {!globalError && globalItems.length === 0 && <span className="text-[11px] text-muted">外围加载中</span>}
-          {globalItems.map((item) => (
-            <span key={item.symbol} className="shrink-0 text-[11px] leading-none text-muted">
-              {item.name}
-              <span className={`num ml-1 ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
-            </span>
-          ))}
-        </div>
+        ))}
       </div>
     </section>
   )

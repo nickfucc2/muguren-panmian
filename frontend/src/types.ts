@@ -44,6 +44,18 @@ export interface Indices {
   session: string
 }
 
+export interface Turnover {
+  amount: number | null
+  change: number | null
+  prev_amount: number | null
+  prev_date: string | null
+  compare_at: string | null
+  mode: "same_time" | "full_day" | "unavailable"
+  symbols?: string[]
+  as_of?: string | null
+  note: string
+}
+
 export interface GlobalQuote {
   symbol: string
   name: string

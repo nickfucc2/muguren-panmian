@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 import httpx
 
 from app.cache import Store, UpstreamError
-from app.clock import session_info, ttl_for
+from app.clock import now_sh, session_info, ttl_for
 from app.hithink import (
     CATALOG_PATH,
     CATALOG_STALE,
@@ -95,6 +95,14 @@ from app.parsers import (
 from app.rhythm import close_statuses, is_new_high, march_status, rhythm_action, wider_anchor
 from app.score import AdaptInput, compute_adapt
 from app.tape import Tape
+from app.turnover import (
+    SH_SYMBOL,
+    SZ_SYMBOL,
+    TURNOVER_SYMBOLS,
+    compose_turnover,
+    empty_turnover,
+    parse_sina_kline,
+)
 
 NODE_RE = re.compile(r"^[A-Za-z0-9_]{1,40}$")
 CODE_RE = re.compile(r"^\d{6}$")
@@ -405,6 +413,110 @@ async def get_indices(hub: Hub) -> tuple[dict, bool]:
 
     data, stale = await hub.store.fetch("indices", ttl_for("indices", info), factory, stale=900, prefer_stale=True)
     return data, stale
+
+
+SINA_KLINE_URL = "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData"
+TURNOVER_BARS_KEY = "turnover:kline5"
+TURNOVER_LIVE_KEY = "turnover:live"
+
+
+def _turnover_bars_ttl(info: dict) -> int:
+    # 上一交易日的 5 分钟柱日内不变。指数条每次刷新只读这份缓存，不重新拉历史。
+    if info.get("active") or info.get("phase") == "lunch":
+        return 600
+    return 1800
+
+
+async def _fetch_turnover_bars(hub: Hub) -> dict:
+    async def one(symbol: str) -> tuple[str, list]:
+        payload = await _json(
+            hub,
+            SINA_KLINE_URL,
+            {"symbol": symbol, "scale": "5", "ma": "no", "datalen": "160"},
+            6,
+            "新浪K线",
+        )
+        try:
+            bars = parse_sina_kline(payload)
+        except ValueError as exc:
+            raise UpstreamError("新浪K线", "5分钟成交额无法解析") from exc
+        if len(bars) < 48:
+            raise UpstreamError("新浪K线", "5分钟成交额不够")
+        return symbol, bars
+
+    pairs = await asyncio.gather(*(one(symbol) for symbol in TURNOVER_SYMBOLS))
+    return {symbol: bars for symbol, bars in pairs}
+
+
+async def _fetch_turnover_live(hub: Hub) -> dict:
+    text = await _request(
+        hub,
+        "https://qt.gtimg.cn/q=" + ",".join(TURNOVER_SYMBOLS),
+        None,
+        4,
+        "腾讯行情",
+        "gbk",
+    )
+    rows = {row["symbol"]: row for row in parse_tencent_quotes(text)}
+    live = {}
+    for symbol in TURNOVER_SYMBOLS:
+        row = rows.get(symbol) or {}
+        amount = row.get("amount")
+        if not isinstance(amount, (int, float)) or amount <= 0:
+            raise UpstreamError("腾讯行情", "两市成交额是空的")
+        live[symbol] = {
+            "amount": amount,
+            "quote_date": row.get("quote_date"),
+            "quote_time": row.get("quote_time"),
+        }
+    return live
+
+
+async def _load_cached(hub: Hub, key: str, ttl: float, factory, *, stale: float, fail_cooldown: float):
+    try:
+        return await hub.store.fetch(
+            key,
+            ttl,
+            factory,
+            stale=stale,
+            fail_cooldown=fail_cooldown,
+            prefer_stale=True,
+        )
+    except UpstreamError:
+        return None, False
+
+
+async def get_market_turnover(hub: Hub) -> tuple[dict, bool]:
+    """两市成交额。失败时返回空值，不抛给指数条。"""
+    now = now_sh()
+    info = session_info(now)
+    bars_result, live_result = await asyncio.gather(
+        _load_cached(
+            hub,
+            TURNOVER_BARS_KEY,
+            _turnover_bars_ttl(info),
+            lambda: _fetch_turnover_bars(hub),
+            stale=12 * 3600,
+            fail_cooldown=20,
+        ),
+        _load_cached(
+            hub,
+            TURNOVER_LIVE_KEY,
+            ttl_for("indices", info),
+            lambda: _fetch_turnover_live(hub),
+            stale=900,
+            fail_cooldown=8,
+        ),
+    )
+    bars, bars_stale = bars_result
+    live, live_stale = live_result
+    sh_bars = (bars or {}).get(SH_SYMBOL) if isinstance(bars, dict) else None
+    sz_bars = (bars or {}).get(SZ_SYMBOL) if isinstance(bars, dict) else None
+    try:
+        payload = compose_turnover(sh_bars, sz_bars, live if isinstance(live, dict) else None, now)
+    except Exception:
+        payload = empty_turnover(now)
+    return payload, bool(bars_stale or live_stale)
 
 
 GLOBAL_SECIDS = (
