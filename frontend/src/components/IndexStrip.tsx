@@ -12,6 +12,10 @@ function byOrder<T extends { symbol: string }>(items: T[], order: string[]): T[]
   return [...ranked, ...rest]
 }
 
+function Divider({ className = "" }: { className?: string }) {
+  return <span className={`hidden h-3.5 w-px shrink-0 bg-line/80 sm:block ${className}`} aria-hidden="true" />
+}
+
 function Cell({
   label,
   children,
@@ -27,7 +31,7 @@ function Cell({
 }) {
   return (
     <div className="flex shrink-0 items-center" title={title || undefined}>
-      {divider && <span className="mr-2 hidden h-3.5 w-px shrink-0 bg-line/80 sm:block" aria-hidden="true" />}
+      {divider && <Divider className="mr-3" />}
       <div className="shrink-0 leading-none" aria-label={aria}>
         <div className="whitespace-nowrap text-[10px] text-muted">{label}</div>
         <div className="num mt-0.5 whitespace-nowrap text-[13px] font-medium">{children}</div>
@@ -85,29 +89,31 @@ export function IndexStrip({
     <section className="mt-1">
       {error && <p className="mb-1 rounded-md border border-up/40 bg-up/10 px-2 py-1 text-[12px] text-up">{error}</p>}
       <div
-        className="flex w-full min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-md border border-line bg-panel px-2 py-1"
+        className="flex w-full min-w-0 flex-wrap items-center justify-start gap-x-5 gap-y-2.5 rounded-md border border-line bg-panel px-3 py-1.5 sm:gap-x-6 2xl:justify-between 2xl:gap-x-5"
         title={breadth?.note || ""}
       >
-        <Cell label="涨/跌/平/上涨比例" aria="涨跌平与上涨比例">
-          <span className="text-up">{upCount == null ? "—" : num(upCount, 0)}</span>
-          <span className="text-muted">/</span>
-          <span className="text-down">{downCount == null ? "—" : num(downCount, 0)}</span>
-          <span className="text-muted">/</span>
-          <span className="text-paper">{flatCount == null ? "—" : num(flatCount, 0)}</span>
-          <span className="text-muted">/</span>
-          <span className="text-up">{upRatio ?? "—"}</span>
-        </Cell>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2.5 sm:gap-x-5">
+          <Cell label="涨/跌/平/上涨比例" aria="涨跌平与上涨比例">
+            <span className="text-up">{upCount == null ? "—" : num(upCount, 0)}</span>
+            <span className="text-muted">/</span>
+            <span className="text-down">{downCount == null ? "—" : num(downCount, 0)}</span>
+            <span className="text-muted">/</span>
+            <span className="text-paper">{flatCount == null ? "—" : num(flatCount, 0)}</span>
+            <span className="text-muted">/</span>
+            <span className="text-up">{upRatio ?? "—"}</span>
+          </Cell>
 
-        <Cell label="涨停/炸板/跌停/炸板率" aria="涨停炸板跌停" divider>
-          <span className="text-up">{limitUp == null ? "—" : num(limitUp, 0)}</span>
-          <span className="text-muted">/</span>
-          <span className="text-[#6ec9d8]">{broken == null ? "—" : num(broken, 0)}</span>
-          <span className="text-muted">/</span>
-          <span className="text-down">{limitDown == null ? "—" : num(limitDown, 0)}</span>
-          <span className="text-muted">/</span>
-          <span className="text-gold">{brokenRate ?? "—"}</span>
-        </Cell>
-        {breadthError && <span className="shrink-0 text-[11px] text-up">{breadthError}</span>}
+          <Cell label="涨停/炸板/跌停/炸板率" aria="涨停炸板跌停" divider>
+            <span className="text-up">{limitUp == null ? "—" : num(limitUp, 0)}</span>
+            <span className="text-muted">/</span>
+            <span className="text-[#6ec9d8]">{broken == null ? "—" : num(broken, 0)}</span>
+            <span className="text-muted">/</span>
+            <span className="text-down">{limitDown == null ? "—" : num(limitDown, 0)}</span>
+            <span className="text-muted">/</span>
+            <span className="text-gold">{brokenRate ?? "—"}</span>
+          </Cell>
+          {breadthError && <span className="shrink-0 text-[11px] text-up">{breadthError}</span>}
+        </div>
 
         <Cell label="两市成交额/较昨同期" aria="两市成交额较昨同期" title={turnoverTitle} divider>
           {turnoverReady ? (
@@ -121,49 +127,48 @@ export function IndexStrip({
           )}
         </Cell>
 
-        {cards.map((item) => {
-          const up = (item.pct ?? 0) >= 0
-          return (
-            <div key={item.symbol} className="flex shrink-0 items-center gap-1">
-              <span className="mr-1.5 hidden h-3.5 w-px shrink-0 bg-line/80 sm:block" aria-hidden="true" />
-              <div className="leading-none">
-                <div className="whitespace-nowrap text-[10px] text-muted">{item.name}</div>
-                <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
-                  <span className={`num text-[13px] font-medium ${toneClass(item.pct)}`}>
-                    {item.price == null ? "—" : item.price.toFixed(2)}
-                  </span>
-                  <span className={`num text-[11px] ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-2.5 sm:gap-x-4 xl:gap-x-5">
+          {cards.map((item) => {
+            const up = (item.pct ?? 0) >= 0
+            return (
+              <div key={item.symbol} className="flex shrink-0 items-center gap-1.5">
+                <Divider className="mr-2" />
+                <div className="leading-none">
+                  <div className="whitespace-nowrap text-[10px] text-muted">{item.name}</div>
+                  <div className="mt-0.5 flex items-baseline gap-1.5 whitespace-nowrap">
+                    <span className={`num text-[13px] font-medium ${toneClass(item.pct)}`}>
+                      {item.price == null ? "—" : item.price.toFixed(2)}
+                    </span>
+                    <span className={`num text-[11px] ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
+                  </div>
+                </div>
+                <div className="hidden w-10 shrink-0 lg:block">
+                  <Sparkline
+                    points={item.spark || []}
+                    up={up && (item.pct ?? 0) !== 0 ? (item.pct ?? 0) > 0 : up}
+                    className="h-3.5 w-full"
+                  />
                 </div>
               </div>
-              <div className="hidden w-10 shrink-0 lg:block">
-                <Sparkline
-                  points={item.spark || []}
-                  up={up && (item.pct ?? 0) !== 0 ? (item.pct ?? 0) > 0 : up}
-                  className="h-3.5 w-full"
-                />
-              </div>
-            </div>
-          )
-        })}
+            )
+          })}
+        </div>
 
-        {globalError && globals.length === 0 && <span className="shrink-0 text-[11px] text-muted">{globalError}</span>}
-        {!globalError && globals.length === 0 && <span className="shrink-0 text-[11px] text-muted">外围加载中</span>}
-        {globals.map((item) => (
-          <div key={item.symbol} className="flex shrink-0 items-center">
-            <span className="mr-2 hidden h-3.5 w-px shrink-0 bg-line/80 sm:block" aria-hidden="true" />
-            <div className="leading-none" aria-label={item.name}>
-              <div className="whitespace-nowrap text-[10px] text-muted">{item.name}</div>
-              <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
-                {item.price != null && (
-                  <span className={`num text-[13px] font-medium ${toneClass(item.pct)}`}>{item.price.toFixed(2)}</span>
-                )}
-                <span className={`num ${item.price != null ? "text-[11px]" : "text-[13px] font-medium"} ${toneClass(item.pct)}`}>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2.5 sm:gap-x-5 xl:gap-x-6">
+          {globalError && globals.length === 0 && <span className="shrink-0 text-[11px] text-muted">{globalError}</span>}
+          {!globalError && globals.length === 0 && <span className="shrink-0 text-[11px] text-muted">外围加载中</span>}
+          {globals.map((item) => (
+            <div key={item.symbol} className="flex shrink-0 items-center">
+              <Divider className="mr-3" />
+              <div className="leading-none" aria-label={`${item.name} ${pct(item.pct)}`}>
+                <div className="whitespace-nowrap text-[10px] text-muted">{item.name}</div>
+                <div className={`num mt-0.5 whitespace-nowrap text-[13px] font-medium ${toneClass(item.pct)}`}>
                   {pct(item.pct)}
-                </span>
+                </div>
               </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     </section>
   )
