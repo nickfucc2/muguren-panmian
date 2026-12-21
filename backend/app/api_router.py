@@ -29,6 +29,8 @@ from app.market import (
     get_rhythm,
     get_stock_detail,
     get_stock_list,
+    get_market_public_list,
+    get_cached_adapt,
     attach_stock_themes,
     get_strategy_picks,
     get_unusual,
@@ -125,7 +127,7 @@ def build_api_router(hub_of: HubGetter) -> APIRouter:
                     scope="codes",
                 )
             elif scope == "market":
-                data, stale = await get_stock_list(hub_of(request), node=node or "hs_a", codes=None, scope="market")
+                data, stale = await get_market_public_list(hub_of(request), node or "hs_a")
             elif scope == "board":
                 if not node:
                     raise UpstreamError("参数", "还没有选择板块")
@@ -136,6 +138,9 @@ def build_api_router(hub_of: HubGetter) -> APIRouter:
                 raise UpstreamError("参数", "个股范围不正确")
         except UpstreamError as exc:
             return fail(exc)
+        if scope == "market":
+            # 快照里已经是公开字段，并且去掉了逐只适配度拆解。
+            return ok(data, stale, data.get("source") or "")
         await attach_stock_themes(
             hub_of(request),
             data.get("items") or [],
@@ -147,6 +152,27 @@ def build_api_router(hub_of: HubGetter) -> APIRouter:
         if scope == "strategy" and "strategy" in data:
             payload["strategy"] = data["strategy"]
         return ok(payload, stale, data.get("source") or "")
+
+    @router.get("/adapt")
+    async def adapt_detail(
+        request: Request,
+        code: str = Query(""),
+        scope: str = Query("market"),
+        node: str = Query(""),
+        codes: str = Query(""),
+    ):
+        try:
+            parsed = clean_codes(codes) if scope == "codes" else None
+            data = await get_cached_adapt(
+                hub_of(request),
+                code,
+                scope=scope,
+                node=node or None,
+                codes=parsed,
+            )
+        except UpstreamError as exc:
+            return fail(exc)
+        return ok(data, source="牧股人适配度")
 
     @router.get("/stock/{code}")
     async def stock_detail(

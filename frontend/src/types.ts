@@ -19,10 +19,10 @@ export interface AdaptPart {
 export interface Adapt {
   score: number | null
   coverage: number
-  parts: AdaptPart[]
-  groups: { id: string; label: string; earned: number; max: number }[]
-  penalties: { id: string; label: string; points: number; note: string }[]
-  missing: string[]
+  parts?: AdaptPart[]
+  groups?: { id: string; label: string; earned: number; max: number }[]
+  penalties?: { id: string; label: string; points: number; note: string }[]
+  missing?: string[]
   version: string
 }
 

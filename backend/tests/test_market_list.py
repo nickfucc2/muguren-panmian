@@ -2,7 +2,10 @@ import asyncio
 import time
 
 from app.cache import UpstreamError
-from app.market import Hub, _score_rows, get_stock_list
+from fastapi.testclient import TestClient
+
+from app.main import app
+from app.market import Hub, _score_rows, get_market_public_list, get_stock_list, stock_public
 import app.market as market
 
 
@@ -188,3 +191,172 @@ def test_market_member_cache_avoids_repaging(monkeypatch):
     assert len(second["items"]) == 2
     assert calls["pages"] == 1
     assert time.monotonic() - cached_at < 5
+
+
+def _patch_market_sources(monkeypatch, pages, count):
+    requested = {"pages": 0, "enrich": 0}
+
+    async def fake_count(hub, node):
+        return count
+
+    async def fake_page(hub, node, page, num, sort):
+        requested["pages"] += 1
+        return list(pages.get(page) or [])
+
+    async def fake_enrich(hub, rows):
+        requested["enrich"] += 1
+        for row in rows:
+            row["volume_ratio"] = 1.2
+
+    async def no_pools(hub):
+        raise UpstreamError("东方财富", "skip")
+
+    async def fake_contexts(hub, codes, preferred_node):
+        return {
+            code: {
+                "industry_pct": 1.5,
+                "industry_note": "电子",
+                "leader_code": "600000",
+                "board_id": "sw1_270000",
+                "board_name": "电子",
+            }
+            for code in codes
+        }
+
+    async def no_themes(hub, rows, **kwargs):
+        return None
+
+    monkeypatch.setattr(market, "_sina_node_count", fake_count)
+    monkeypatch.setattr(market, "_sina_page", fake_page)
+    monkeypatch.setattr(market, "_enrich_tencent", fake_enrich)
+    monkeypatch.setattr(market, "get_pools", no_pools)
+    monkeypatch.setattr(market, "_watch_adapt_contexts", fake_contexts)
+    monkeypatch.setattr(market, "attach_stock_themes", no_themes)
+    return requested
+
+
+def test_market_snapshot_reuses_finished_result(monkeypatch):
+    pages = {
+        1: [
+            _sina_row("600000", "浦发银行", 1.0, 3_000_000),
+            _sina_row("000001", "平安银行", 0.5, 4_000_000),
+        ],
+    }
+    requested = _patch_market_sources(monkeypatch, pages, 2)
+
+    async def run():
+        hub = Hub()
+        try:
+            first, stale_first = await get_stock_list(hub, node="hs_a", codes=None, scope="market")
+            second, stale_second = await get_stock_list(hub, node="hs_a", codes=None, scope="market")
+            public, _ = await get_market_public_list(hub, "hs_a")
+            snap = hub.market_snaps["hs_a"]
+        finally:
+            await hub.aclose()
+        return first, stale_first, second, stale_second, public, snap
+
+    first, stale_first, second, stale_second, public, snap = asyncio.run(run())
+    assert stale_first is False
+    assert stale_second is False
+    assert requested["pages"] == 1
+    assert requested["enrich"] == 1
+    assert first["items"][0]["score"] == second["items"][0]["score"]
+    assert first["items"][0]["adapt"]["parts"]
+    slim = public["items"][0]["adapt"]
+    assert slim["score"] == first["items"][0]["score"]
+    assert slim["coverage"] == first["items"][0]["adapt"]["coverage"]
+    assert "parts" not in slim
+    assert "groups" not in slim
+    assert "penalties" not in slim
+    assert "missing" not in slim
+    assert snap["adapt"]["600000"]["parts"]
+
+
+def test_market_api_serves_slim_cached_snapshot_and_adapt_breakdown():
+    adapt = {
+        "score": 48.0,
+        "coverage": 0.81,
+        "parts": [{"id": "excess", "label": "相对行业", "earned": 12, "max": 24, "note": "超额 2.0"}],
+        "groups": [{"id": "strength", "label": "相对强度", "earned": 12, "max": 24}],
+        "penalties": [{"id": "thin", "label": "成交过小", "points": 5, "note": "成交额低于 2 千万"}],
+        "missing": ["相对涨速"],
+        "version": "sy-adapt-1",
+    }
+    row = {
+        "code": "600000",
+        "name": "浦发银行",
+        "price": 10.0,
+        "pct": 1.2,
+        "change": 0.12,
+        "speed": None,
+        "turnover": 1.5,
+        "volume_ratio": 1.1,
+        "amplitude": 2.0,
+        "float_mv": 1e11,
+        "amount": 3e8,
+        "amount_rank": 1,
+        "limit_text": None,
+        "limit_tag": None,
+        "industry_name": "",
+        "industry_id": "",
+        "theme_tags": [],
+        "theme_others": [],
+        "market": "sh",
+        "st": False,
+        "score": 48.0,
+        "adapt": adapt,
+        "compare_pct": 1.5,
+        "compare_board": "银行",
+        "compare_leader": True,
+        "open": 9.9,
+        "high": 10.2,
+        "low": 9.8,
+        "prev_close": 9.88,
+        "time": "15:00:00",
+        "vs_open": 1.0,
+    }
+    public_row = stock_public(row, slim_adapt=True)
+    payload = {
+        "scope": "market",
+        "node": "hs_a",
+        "name": "全市场",
+        "industry_pct": None,
+        "industry_note": None,
+        "leader_code": None,
+        "truncated": False,
+        "slice_note": "覆盖该市场全部 1 只。",
+        "summary": {"up": 1, "down": 0, "flat": 0, "vs_open": None, "limit_up": None, "broken": None, "limit_down": None, "count": 1},
+        "items": [row],
+        "source": "新浪行情 + 腾讯行情",
+    }
+
+    with TestClient(app) as client:
+        hub = app.state.hub
+        hub.market_snaps["hs_a"] = {
+            "built_at": time.monotonic(),
+            "data": payload,
+            "public": {**payload, "items": [public_row]},
+            "adapt": {"600000": adapt},
+        }
+        listed = client.get("/api/stocks?scope=market&node=hs_a")
+        assert listed.status_code == 200
+        body = listed.json()
+        assert body["ok"] is True
+        item = body["data"]["items"][0]
+        assert item["score"] == 48.0
+        assert item["adapt"]["score"] == 48.0
+        assert item["adapt"]["coverage"] == 0.81
+        assert "parts" not in item["adapt"]
+        assert "groups" not in item["adapt"]
+        assert "penalties" not in item["adapt"]
+        assert "missing" not in item["adapt"]
+        assert "notes" not in item["adapt"]
+
+        detail = client.get("/api/adapt?code=600000&scope=market&node=hs_a")
+        assert detail.status_code == 200
+        breakdown = detail.json()["data"]["adapt"]
+        assert breakdown["score"] == 48.0
+        assert breakdown["parts"][0]["label"] == "相对行业"
+        assert breakdown["groups"][0]["label"] == "相对强度"
+        assert breakdown["penalties"][0]["label"] == "成交过小"
+        assert breakdown["missing"] == ["相对涨速"]

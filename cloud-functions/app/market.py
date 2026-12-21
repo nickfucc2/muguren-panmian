@@ -121,6 +121,8 @@ from app.turnover import (
 
 # 测试里关掉，避免单测去拉同花顺日线和分钟线。
 PULSE_AUTO = os.environ.get("MUGUREN_PULSE", "1") != "0"
+# 测试里关掉全市场快照循环，避免单测启动时去翻全市场名单。
+MARKET_SNAP_AUTO = os.environ.get("MUGUREN_MARKET_SNAP", "1") != "0"
 PULSE_CONCURRENCY = 4
 PULSE_MISS_TTL = 90
 
@@ -159,7 +161,7 @@ THEME_FAIL_COOLDOWN = 50
 THEME_FETCH_CONCURRENCY = 4
 SINA_PAGE_SIZE = 100
 SINA_PAGE_CONCURRENCY = 6
-TENCENT_QUOTE_CONCURRENCY = 8
+TENCENT_QUOTE_CONCURRENCY = 12
 MARKET_SINA_TTL_ACTIVE = 90
 MARKET_SINA_TTL_IDLE = 180
 MARKET_NODE_NAMES = {
@@ -249,11 +251,18 @@ class Hub:
         self.warm_node: str | None = None
         self._warm_task: asyncio.Task | None = None
         self._warm_stop = asyncio.Event()
+        # 全市场成品快照。页面刷新直接读最近一次完成的结果，不在请求里重算报价和适配度。
+        self.market_snaps: dict[str, dict] = {}
+        self.market_snap_nodes: set[str] = {"hs_a"}
+        self.market_snap_tasks: dict[str, asyncio.Task] = {}
+        self._market_snap_task: asyncio.Task | None = None
 
     def start_warmer(self) -> None:
         if self._warm_task is None or self._warm_task.done():
             self._warm_stop = asyncio.Event()
             self._warm_task = asyncio.create_task(warm_loop(self), name="muguren-warmer")
+        if MARKET_SNAP_AUTO and (self._market_snap_task is None or self._market_snap_task.done()):
+            self._market_snap_task = asyncio.create_task(market_snap_loop(self), name="muguren-market-snap")
 
     async def aclose(self) -> None:
         self._warm_stop.set()
@@ -263,8 +272,16 @@ class Hub:
             except (asyncio.TimeoutError, Exception):
                 self._warm_task.cancel()
             self._warm_task = None
+        if self._market_snap_task is not None:
+            try:
+                await asyncio.wait_for(self._market_snap_task, timeout=2)
+            except (asyncio.TimeoutError, Exception):
+                self._market_snap_task.cancel()
+            self._market_snap_task = None
         pending = [task for task in self.hot_concept_tasks.values() if not task.done()]
         pending.extend(task for task in self.pulse_tasks.values() if not task.done())
+        pending.extend(task for task in self.market_snap_tasks.values() if not task.done())
+        pending.extend(task for task in self.theme_tasks.values() if not task.done())
         if self.em_industry_task is not None and not self.em_industry_task.done():
             pending.append(self.em_industry_task)
         for task in pending:
@@ -1856,6 +1873,8 @@ async def attach_stock_themes(
     scope: str = "",
     node: str | None = None,
     board_name: str | None = None,
+    fetch_budget: float | None = None,
+    fetch_missing: bool = True,
 ) -> None:
     """给成分股挂上同花顺题材：先留相关和今日涨幅最高，再按涨幅补到最多三条。失败时留空。"""
     if not rows:
@@ -1863,7 +1882,11 @@ async def attach_stock_themes(
     try:
         codes = [str(row.get("code") or "") for row in rows if CODE_RE.fullmatch(str(row.get("code") or ""))]
         catalog_task = asyncio.create_task(_concept_catalog(hub))
-        await _ensure_theme_membership(hub, codes, _theme_fetch_budget(hub, codes))
+        if fetch_missing:
+            budget = _theme_fetch_budget(hub, codes) if fetch_budget is None else fetch_budget
+            await _ensure_theme_membership(hub, codes, budget)
+        else:
+            _load_theme_disk(hub)
         try:
             catalog = await catalog_task
         except Exception:
@@ -2808,7 +2831,14 @@ async def _attach_level3(hub: Hub, rows: list[dict], node: str | None) -> None:
         row["industry_id"] = hit.get("id") or ""
 
 
-async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None, scope: str) -> tuple[dict, bool]:
+async def get_stock_list(
+    hub: Hub,
+    *,
+    node: str | None,
+    codes: list[str] | None,
+    scope: str,
+    rebuild: bool = False,
+) -> tuple[dict, bool]:
     info = session_info()
     if scope == "codes":
         preferred = clean_node(node) if node else ""
@@ -3039,9 +3069,174 @@ async def get_stock_list(hub: Hub, *, node: str | None, codes: list[str] | None,
             "source": "新浪行情 + 腾讯行情" if scope != "codes" else "腾讯行情",
         }
 
+    if scope == "market" and not rebuild:
+        return await _serve_market_snapshot(hub, str(node))
+    if scope == "market" and rebuild:
+        return await factory(), False
+
     if scope == "board" and node:
         hub.warm_node = node
     return await hub.store.fetch(key, ttl, factory, stale=600, prefer_stale=True)
+
+
+def _market_snapshot_stale(snap: dict, info: dict | None = None) -> bool:
+    ttl = ttl_for("stocks", info or session_info())
+    return (time.monotonic() - float(snap["built_at"])) > ttl
+
+
+def _schedule_market_snapshot(hub: Hub, node: str) -> asyncio.Task:
+    task = hub.market_snap_tasks.get(node)
+    if task is not None and not task.done():
+        return task
+    task = asyncio.create_task(
+        _build_market_snapshot(hub, node),
+        name=f"market-snap-{node}",
+    )
+    hub.market_snap_tasks[node] = task
+    return task
+
+
+def _schedule_market_theme_fill(hub: Hub, codes: list[str]) -> None:
+    """每轮只补一小批缺失题材，避免全市场快照被概念页拖住。"""
+    now = time.monotonic()
+    started = 0
+    for code in codes:
+        if started >= 24:
+            break
+        if not CODE_RE.fullmatch(code):
+            continue
+        cached = hub.theme_members.get(code)
+        if cached and now - cached[0] < THEME_MEMBER_TTL:
+            continue
+        if hub.theme_fail_until.get(code, 0) > now:
+            continue
+        task = hub.theme_tasks.get(code)
+        if task is None or task.done():
+            hub.theme_tasks[code] = asyncio.create_task(_load_one_theme(hub, code), name=f"theme-{code}")
+        started += 1
+
+
+async def _refresh_market_snapshot(hub: Hub, node: str) -> dict:
+    return await _schedule_market_snapshot(hub, node)
+
+
+async def _build_market_snapshot(hub: Hub, node: str) -> dict:
+    current = asyncio.current_task()
+    try:
+        data, _stale = await get_stock_list(hub, node=node, codes=None, scope="market", rebuild=True)
+        # 快照重算只贴已经缓存的题材，避免每轮给五千只股票新建抓取任务。
+        await attach_stock_themes(
+            hub,
+            data.get("items") or [],
+            scope="market",
+            node=data.get("node"),
+            fetch_missing=False,
+        )
+        _schedule_market_theme_fill(hub, [str(row.get("code") or "") for row in data.get("items") or []])
+        public_items = [stock_public(row, slim_adapt=True) for row in data.get("items") or []]
+        public = {key: value for key, value in data.items() if key != "items"}
+        public["items"] = public_items
+        adapt_by_code = {
+            str(row.get("code")): row.get("adapt")
+            for row in data.get("items") or []
+            if row.get("code")
+        }
+        snap = {
+            "built_at": time.monotonic(),
+            "data": data,
+            "public": public,
+            "adapt": adapt_by_code,
+        }
+        hub.market_snaps[node] = snap
+        return snap
+    finally:
+        held = hub.market_snap_tasks.get(node)
+        if held is current:
+            hub.market_snap_tasks.pop(node, None)
+
+
+async def _serve_market_snapshot(hub: Hub, node: str) -> tuple[dict, bool]:
+    hub.market_snap_nodes.add(node)
+    snap = hub.market_snaps.get(node)
+    if snap:
+        stale = _market_snapshot_stale(snap)
+        if stale:
+            _schedule_market_snapshot(hub, node)
+        return snap["data"], stale
+    snap = await _refresh_market_snapshot(hub, node)
+    return snap["data"], False
+
+
+async def get_market_public_list(hub: Hub, node: str | None) -> tuple[dict, bool]:
+    """给页面用的全市场列表：读成品快照，适配度只保留分数本身。"""
+    node = clean_node(node or "hs_a")
+    hub.market_snap_nodes.add(node)
+    snap = hub.market_snaps.get(node)
+    if snap:
+        stale = _market_snapshot_stale(snap)
+        if stale:
+            _schedule_market_snapshot(hub, node)
+        return snap["public"], stale
+    snap = await _refresh_market_snapshot(hub, node)
+    return snap["public"], False
+
+
+async def get_cached_adapt(
+    hub: Hub,
+    code: str,
+    *,
+    scope: str,
+    node: str | None = None,
+    codes: list[str] | None = None,
+) -> dict:
+    """返回与当前列表同一份适配度明细，避免列表里给每只股票带上拆解。"""
+    code = norm_code(code)
+    if not CODE_RE.fullmatch(code):
+        raise UpstreamError("参数", "股票代码不合法")
+    if scope == "market":
+        node = clean_node(node or "hs_a")
+        snap = hub.market_snaps.get(node)
+        if snap is None:
+            await get_stock_list(hub, node=node, codes=None, scope="market")
+            snap = hub.market_snaps.get(node)
+        adapt = (snap or {}).get("adapt", {}).get(code)
+        if not adapt:
+            raise UpstreamError("参数", "这只股票不在当前全市场结果里")
+        return {"code": code, "scope": "market", "node": node, "adapt": adapt}
+
+    data, _stale = await get_stock_list(
+        hub,
+        node=node,
+        codes=codes,
+        scope=scope,
+    )
+    for row in data.get("items") or []:
+        if row.get("code") == code and row.get("adapt"):
+            return {"code": code, "scope": scope, "node": data.get("node"), "adapt": row["adapt"]}
+    raise UpstreamError("参数", "这只股票不在当前列表里")
+
+
+async def market_snap_loop(hub: Hub) -> None:
+    """按成分股刷新节奏在后台重算全市场快照。请求只读取最近一次完成的结果。"""
+    hub.market_snap_nodes.add("hs_a")
+    while not hub._warm_stop.is_set():
+        info = session_info()
+        started = time.monotonic()
+        for node in list(hub.market_snap_nodes):
+            if hub._warm_stop.is_set():
+                break
+            try:
+                await _refresh_market_snapshot(hub, node)
+            except Exception:
+                continue
+        delay = float(ttl_for("stocks", info))
+        elapsed = time.monotonic() - started
+        wait_for = max(0.2, delay - elapsed) if info.get("active") else delay
+        try:
+            await asyncio.wait_for(hub._warm_stop.wait(), timeout=wait_for)
+            break
+        except asyncio.TimeoutError:
+            continue
 
 
 async def get_stock_detail(hub: Hub, code: str, industry_pct: float | None, leader: bool | None, industry_name: str | None) -> tuple[dict, bool]:
@@ -4802,7 +4997,19 @@ def board_public(row: dict) -> dict:
     return kept
 
 
-def stock_public(row: dict) -> dict:
+def adapt_list_view(adapt: dict | None) -> dict | None:
+    """列表只带分数、覆盖率和版本。拆解在悬停或打开个股时再取。"""
+    if not isinstance(adapt, dict):
+        return adapt
+    return {
+        "score": adapt.get("score"),
+        "coverage": adapt.get("coverage"),
+        "version": adapt.get("version"),
+    }
+
+
+def stock_public(row: dict, *, slim_adapt: bool = False) -> dict:
+    adapt = row.get("adapt")
     return {
         "code": row.get("code"),
         "name": row.get("name"),
@@ -4825,7 +5032,7 @@ def stock_public(row: dict) -> dict:
         "market": row.get("market"),
         "st": row.get("st"),
         "score": row.get("score"),
-        "adapt": row.get("adapt"),
+        "adapt": adapt_list_view(adapt) if slim_adapt else adapt,
         "compare_pct": row.get("compare_pct"),
         "compare_board": row.get("compare_board"),
         "compare_leader": row.get("compare_leader"),
