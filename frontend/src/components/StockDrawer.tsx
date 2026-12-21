@@ -124,9 +124,9 @@ export function StockDrawer({
                 ))}
               </div>
             </div>
-            {quote.adapt?.parts?.length > 0 && (
+            {(quote.adapt?.parts?.length || 0) > 0 && (
               <ul className="mt-4 space-y-1 text-[12px] text-muted">
-                {quote.adapt.parts.map((part) => (
+                {(quote.adapt?.parts || []).map((part) => (
                   <li key={part.id} className="flex justify-between gap-3">
                     <span>{part.label} · {part.note}</span>
                     <span className="num text-gold">{part.earned}/{part.max}</span>

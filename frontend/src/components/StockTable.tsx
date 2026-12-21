@@ -104,8 +104,14 @@ function ThemeCell({
   )
 }
 
-function cell(row: Stock, key: SortKey) {
-  if (key === "score") return <ScoreMark adapt={row.adapt} />
+function cell(
+  row: Stock,
+  key: SortKey,
+  scoreCtx?: { scope: string; node?: string; codes?: string },
+) {
+  if (key === "score") {
+    return <ScoreMark adapt={row.adapt} code={row.code} scope={scoreCtx?.scope} node={scoreCtx?.node} codes={scoreCtx?.codes} />
+  }
   if (key === "pct" || key === "speed") return <span className={`num ${toneClass(row[key])}`}>{pct(row[key])}</span>
   if (key === "turnover" || key === "amplitude") return <span className="num">{row[key] == null ? "—" : `${num(row[key])}%`}</span>
   if (key === "volume_ratio") return <span className="num">{num(row.volume_ratio)}</span>
@@ -252,6 +258,11 @@ export function StockTable({
 
   const summary = list?.summary
   const colSpan = columns.length + 4
+  const scoreCtx = {
+    scope: mode === "watch" ? "codes" : mode === "market" ? "market" : mode === "strategy" ? "strategy" : "board",
+    node: mode === "market" ? marketNode : mode === "board" ? list?.node || undefined : undefined,
+    codes: mode === "watch" ? stars.join(",") : undefined,
+  }
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
       {loading && (
@@ -396,7 +407,7 @@ export function StockTable({
                   </button>
                 </td>
                 {columns.map((column) => (
-                  <td key={column.key}>{cell(row, column.key)}</td>
+                  <td key={column.key}>{cell(row, column.key, scoreCtx)}</td>
                 ))}
                 <td className="text-gold">{row.limit_text || "—"}</td>
                 <td className="text-muted">
