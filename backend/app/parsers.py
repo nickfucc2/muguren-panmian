@@ -536,6 +536,119 @@ def parse_concepts(payload: dict) -> list[dict]:
     return rows
 
 
+# 热榜中间栏只保留有题材含义的概念。行业分级、地域、交易资格、昨日状态和风格标签参考价值低。
+_HOT_CONCEPT_DROP_EXACT = frozenset({
+    "融资融券",
+    "转融券标的",
+    "沪股通",
+    "深股通",
+    "港股通",
+    "陆股通",
+    "创业板综",
+    "科创板综",
+    "标准普尔",
+    "富时罗素",
+    "MSCI中国",
+    "证金持股",
+    "基金重仓",
+    "基金增仓",
+    "基金减仓",
+    "QFII重仓",
+    "QFII新进",
+    "社保重仓",
+    "机构重仓",
+    "保险重仓",
+    "私募重仓",
+    "破发股",
+    "微盘股",
+    "小盘股",
+    "小盘成长",
+    "举牌",
+    "风险警示",
+    "风险提示",
+    "久不分红",
+    "疑似减持受限",
+    "回购计划",
+    "次新股",
+    "注册制次新股",
+    "核准制次新股",
+    "东方财富热股",
+    "最近多板",
+    "近期新高",
+    "百日新高",
+    "趋势股",
+    "题材股",
+    "深圳特区",
+    "成渝特区",
+    "长江三角",
+    "京津冀",
+    "连续亏损",
+    "高市盈率",
+    "低市盈率",
+    "高市净率",
+    "低市净率",
+    "股权分散",
+    "股权集中",
+    "破增发价股",
+    "高质押",
+    "高负债",
+})
+_HOT_CONCEPT_DROP_PREFIXES = ("昨日", "2025", "2026", "2027")
+_HOT_CONCEPT_DROP_SUFFIXES = ("板块", "重仓", "Ⅱ", "Ⅲ", "预增", "预减", "扭亏", "首亏")
+_HOT_CONCEPT_DROP_CONTAINS = ("中报预", "年报预", "一季报预", "三季报预")
+
+
+def is_low_value_hot_concept(name: str, industry_names: set[str] | frozenset[str] | None = None) -> bool:
+    """热榜概念栏要去掉的低参考标签。industry_names 是东财行业目录，有则一并去掉。"""
+    text = str(name or "").strip()
+    if not text:
+        return True
+    if text in _HOT_CONCEPT_DROP_EXACT:
+        return True
+    if text.endswith("_") or text in SHENWAN_2021_LEVEL1:
+        return True
+    if industry_names and text in industry_names:
+        return True
+    if text.startswith(_HOT_CONCEPT_DROP_PREFIXES):
+        return True
+    if text.endswith(_HOT_CONCEPT_DROP_SUFFIXES):
+        return True
+    return any(token in text for token in _HOT_CONCEPT_DROP_CONTAINS)
+
+
+def pick_hot_concepts(
+    concepts: list[dict] | None,
+    *,
+    limit: int = 3,
+    industry_names: set[str] | frozenset[str] | None = None,
+) -> list[dict]:
+    """从个股相关板块里取今日涨幅最高的概念。
+
+    东财 slist 前三条通常是行业分级，先跳过。没有今日涨幅的不参与排序。
+    """
+    rows = [item for item in (concepts or []) if isinstance(item, dict)]
+    if len(rows) >= 3:
+        rows = rows[3:]
+    picked: list[dict] = []
+    seen: set[str] = set()
+    ranked: list[dict] = []
+    for item in rows:
+        name = str(item.get("name") or "").strip()
+        pct = item.get("pct")
+        if not name or name in seen or is_low_value_hot_concept(name, industry_names):
+            continue
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)):
+            continue
+        seen.add(name)
+        ranked.append({"name": name, "pct": float(pct), "code": str(item.get("code") or "")})
+    ranked.sort(key=lambda item: item["pct"], reverse=True)
+    for item in ranked:
+        picked.append(item)
+        if len(picked) >= max(1, limit):
+            break
+    return picked
+
+
 def walk_nodes(node, path: list[str] | None = None):
     path = path or []
     if isinstance(node, list) and node and isinstance(node[0], str) and len(node) >= 3 and isinstance(node[2], str):
@@ -585,6 +698,7 @@ SHENWAN_2021_LEVEL1 = frozenset({
     "环保",
     "美容护理",
 })
+
 
 SHENWAN_LEVEL1_SOURCE = "申万一级（2021）"
 SHENWAN_LEVEL1_NOTE = "申万一级成分涨幅简单平均"

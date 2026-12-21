@@ -75,6 +75,7 @@ from app.parsers import (
     parse_ths_gn_section,
     parse_ths_limit_up_reasons,
     parse_ths_stock_concepts,
+    pick_hot_concepts,
     primary_theme,
     dedupe_moves,
     limit_review_tables,
@@ -128,6 +129,10 @@ CONCEPT_SCREEN = 12
 THEME_MEMBER_TTL = 6 * 3600
 THEME_FAIL_COOLDOWN = 50
 THEME_FETCH_CONCURRENCY = 4
+HOT_CONCEPT_TTL = 60
+HOT_CONCEPT_FAIL_COOLDOWN = 45
+HOT_CONCEPT_FETCH_CONCURRENCY = 6
+HOT_CONCEPT_PAGE_SIZE = 50
 CACHE_DIR = Path(os.environ.get("MUGUREN_CACHE_DIR", "/tmp/muguren-cache"))
 GLOBAL_SNAP_PATH = CACHE_DIR / "global.json"
 GLOBAL_SEED_PATH = Path(__file__).resolve().parent / "data" / "global_seed.json"
@@ -187,6 +192,13 @@ class Hub:
         self.theme_fail_until: dict[str, float] = {}
         self.theme_disk_loaded = False
         self.theme_sem: asyncio.Semaphore | None = None
+        # 热榜概念：code -> (monotonic, [{code, name, pct}])。和题材归属分开，涨幅要勤刷新。
+        self.hot_concepts: dict[str, tuple[float, list]] = {}
+        self.hot_concept_tasks: dict[str, asyncio.Task] = {}
+        self.hot_concept_fail_until: dict[str, float] = {}
+        self.hot_concept_sem: asyncio.Semaphore | None = None
+        self.em_industry_names: set[str] = set()
+        self.em_industry_task: asyncio.Task | None = None
         self.warm_node: str | None = None
         self._warm_task: asyncio.Task | None = None
         self._warm_stop = asyncio.Event()
@@ -204,6 +216,13 @@ class Hub:
             except (asyncio.TimeoutError, Exception):
                 self._warm_task.cancel()
             self._warm_task = None
+        pending = [task for task in self.hot_concept_tasks.values() if not task.done()]
+        if self.em_industry_task is not None and not self.em_industry_task.done():
+            pending.append(self.em_industry_task)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         await self.http.aclose()
 
 
@@ -3544,6 +3563,236 @@ async def _hot_guba(hub: Hub, limit: int = HOT_LIMIT) -> dict:
     }
 
 
+def _hot_concept_semaphore(hub: Hub) -> asyncio.Semaphore:
+    if hub.hot_concept_sem is None:
+        hub.hot_concept_sem = asyncio.Semaphore(HOT_CONCEPT_FETCH_CONCURRENCY)
+    return hub.hot_concept_sem
+
+
+async def _fetch_hot_stock_concepts(hub: Hub, code: str) -> list[dict]:
+    """和个股详情同一条东财相关板块接口，多取一些，过滤后还够排出今日涨幅前几名。"""
+    secid_market = "1" if tencent_symbol(code).startswith("sh") else "0"
+    payload = await _em_json(
+        hub,
+        "/api/qt/slist/get",
+        {
+            "fltt": 2,
+            "secid": f"{secid_market}.{code}",
+            "spt": 3,
+            "pi": 0,
+            "pz": HOT_CONCEPT_PAGE_SIZE,
+            "fields": "f12,f14,f3",
+            "np": 1,
+            "ut": "bd1d9ddb04089700cf9c27f6f7426281",
+        },
+        "东方财富板块",
+        4,
+    )
+    return parse_concepts(payload)
+
+
+async def _load_one_hot_concept(hub: Hub, code: str) -> None:
+    try:
+        async with _hot_concept_semaphore(hub):
+            try:
+                concepts = await _fetch_hot_stock_concepts(hub, code)
+            except UpstreamError:
+                hub.hot_concept_fail_until[code] = time.monotonic() + HOT_CONCEPT_FAIL_COOLDOWN
+                return
+            hub.hot_concepts[code] = (time.monotonic(), concepts)
+            hub.hot_concept_fail_until.pop(code, None)
+    finally:
+        current = hub.hot_concept_tasks.get(code)
+        if current is asyncio.current_task():
+            hub.hot_concept_tasks.pop(code, None)
+
+
+def _schedule_hot_concepts(hub: Hub, codes: list[str]) -> None:
+    now = time.monotonic()
+    for code in codes:
+        cached = hub.hot_concepts.get(code)
+        if cached and now - cached[0] < HOT_CONCEPT_TTL:
+            continue
+        if hub.hot_concept_fail_until.get(code, 0) > now:
+            continue
+        task = hub.hot_concept_tasks.get(code)
+        if task is None or task.done():
+            hub.hot_concept_tasks[code] = asyncio.create_task(_load_one_hot_concept(hub, code), name=f"hot-concept-{code}")
+
+
+async def _load_em_industry_names(hub: Hub) -> None:
+    names: set[str] = set()
+    page = 1
+    try:
+        while page <= 8:
+            payload = await _em_json(
+                hub,
+                "/api/qt/clist/get",
+                {
+                    "pn": page,
+                    "pz": 100,
+                    "po": 1,
+                    "np": 1,
+                    "fltt": 2,
+                    "invt": 2,
+                    "fid": "f12",
+                    "fs": "m:90+t:2",
+                    "fields": "f12,f14",
+                },
+                "东方财富行业",
+                6,
+            )
+            diff = ((payload.get("data") or {}).get("diff")) or []
+            if not isinstance(diff, list) or not diff:
+                break
+            for item in diff:
+                if isinstance(item, dict) and item.get("f14"):
+                    names.add(str(item.get("f14")).strip())
+            total = (payload.get("data") or {}).get("total")
+            if not isinstance(total, int) or page * 100 >= total:
+                break
+            page += 1
+        if names:
+            hub.em_industry_names = names
+    except Exception:
+        return
+
+
+def _schedule_em_industry_names(hub: Hub) -> None:
+    if hub.em_industry_names:
+        return
+    task = hub.em_industry_task
+    if task is None or task.done():
+        hub.em_industry_task = asyncio.create_task(_load_em_industry_names(hub), name="em-industry-names")
+
+
+def _cached_hot_concepts(hub: Hub, code: str) -> list[dict] | None:
+    cached = hub.hot_concepts.get(code)
+    if cached is None:
+        return None
+    if time.monotonic() - cached[0] >= HOT_CONCEPT_TTL * 4:
+        return None
+    return cached[1]
+
+
+def _hot_note_for_code(
+    code: str,
+    *,
+    zt_map: dict[str, dict],
+    zb_map: dict[str, dict],
+    reasons: dict[str, str],
+    concepts: list[dict] | None,
+    industry_names: set[str] | None,
+) -> dict:
+    blank = {"note_kind": "", "reason": "", "board_label": None, "concepts": []}
+    zt_row = zt_map.get(code)
+    if zt_row is not None:
+        reason = str(zt_row.get("reason") or reasons.get(code) or "").strip()
+        label = zt_row.get("board_label") or days_boards_text(zt_row)
+        if reason or label:
+            return {"note_kind": "limit", "reason": reason, "board_label": label, "concepts": []}
+    zb_row = zb_map.get(code)
+    if zb_row is not None:
+        reason = str(reasons.get(code) or "").strip()
+        label = zb_row.get("board_label") or days_boards_text(zb_row)
+        if reason:
+            return {"note_kind": "limit", "reason": reason, "board_label": label, "concepts": []}
+    if concepts is None:
+        return blank
+    picked = pick_hot_concepts(concepts, limit=3, industry_names=industry_names)
+    if not picked:
+        return blank
+    return {"note_kind": "concept", "reason": "", "board_label": None, "concepts": picked}
+
+
+def _apply_hot_note(row: dict, note: dict) -> None:
+    row["note_kind"] = note.get("note_kind") or ""
+    row["reason"] = note.get("reason") or ""
+    row["board_label"] = note.get("board_label")
+    row["concepts"] = list(note.get("concepts") or [])
+
+
+async def attach_hot_notes(hub: Hub, payload: dict) -> dict:
+    """给热榜补涨停原因或热门概念。缺数据留空，不挡住榜单本身。"""
+    merged = payload.get("merged") or []
+    columns = payload.get("columns") or []
+    codes: list[str] = []
+    seen: set[str] = set()
+    for row in merged:
+        code = str(row.get("code") or "")
+        if CODE_RE.fullmatch(code) and code not in seen:
+            seen.add(code)
+            codes.append(code)
+    zt_map: dict[str, dict] = {}
+    zb_map: dict[str, dict] = {}
+    reasons: dict[str, str] = {}
+    try:
+        limits, _stale = await get_limits(hub)
+        zt_map = {str(row.get("code") or ""): row for row in (limits.get("zt") or []) if row.get("code")}
+        zb_map = {str(row.get("code") or ""): row for row in (limits.get("zb") or []) if row.get("code")}
+    except Exception:
+        limits = None
+    try:
+        trade_date = await _pool_date(hub)
+        reasons, _source = await _limit_up_reason_map(hub, trade_date)
+    except Exception:
+        reasons = {}
+
+    need_concepts = []
+    for code in codes:
+        if code in zt_map:
+            continue
+        if code in zb_map and str(reasons.get(code) or "").strip():
+            continue
+        need_concepts.append(code)
+    _schedule_em_industry_names(hub)
+    _schedule_hot_concepts(hub, need_concepts)
+
+    pending = False
+    notes: dict[str, dict] = {}
+    industry_names = hub.em_industry_names or None
+    now = time.monotonic()
+    for code in codes:
+        concepts = None
+        if code in need_concepts:
+            concepts = _cached_hot_concepts(hub, code)
+            if concepts is None and hub.hot_concept_fail_until.get(code, 0) <= now:
+                pending = True
+        notes[code] = _hot_note_for_code(
+            code,
+            zt_map=zt_map,
+            zb_map=zb_map,
+            reasons=reasons,
+            concepts=concepts,
+            industry_names=industry_names,
+        )
+
+    out_merged = []
+    for row in merged:
+        item = dict(row)
+        _apply_hot_note(item, notes.get(str(item.get("code") or ""), {"note_kind": "", "reason": "", "board_label": None, "concepts": []}))
+        out_merged.append(item)
+    out_columns = []
+    for column in columns:
+        items = []
+        for row in column.get("items") or []:
+            item = dict(row)
+            _apply_hot_note(item, notes.get(str(item.get("code") or ""), {"note_kind": "", "reason": "", "board_label": None, "concepts": []}))
+            items.append(item)
+        out_columns.append({**column, "items": items})
+    note = payload.get("note") or ""
+    extra = "涨停股显示涨停原因和几天几板，其余股票显示今日涨幅最高的概念。概念在后台补齐。"
+    if extra not in note:
+        note = f"{note} {extra}".strip()
+    return {
+        **payload,
+        "columns": out_columns,
+        "merged": out_merged,
+        "notes_pending": pending,
+        "note": note,
+    }
+
+
 def _hot_public_item(raw: dict, scored: dict | None) -> dict:
     item = {
         "rank": raw.get("rank"),
@@ -3639,7 +3888,12 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
         }
 
     ttl = 30 if info["active"] else ttl_for("heavy", info)
-    return await hub.store.fetch(f"{cache_key}:v3", ttl, factory, stale=300, prefer_stale=True)
+    data, stale = await hub.store.fetch(f"{cache_key}:v3", ttl, factory, stale=300, prefer_stale=True)
+    try:
+        data = await attach_hot_notes(hub, data)
+    except Exception:
+        pass
+    return data, stale
 
 
 async def _catalog(hub: Hub) -> list[dict]:
