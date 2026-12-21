@@ -92,6 +92,21 @@ from app.parsers import (
     summarize_shenwan_board,
     tencent_symbol,
 )
+from app.pulse import (
+    CONCEPT_MARKET,
+    DAILY_PERIOD,
+    MINUTE_PERIOD,
+    MINUTE_TAIL,
+    SW1_CODE_BY_NAME,
+    SW_MARKET,
+    Series,
+    blank_pulse,
+    line_name,
+    merge_daily,
+    parse_daily,
+    parse_minutes,
+    score_boards,
+)
 from app.rhythm import close_statuses, is_new_high, march_status, rhythm_action, wider_anchor
 from app.score import AdaptInput, compute_adapt
 from app.tape import Tape
@@ -103,6 +118,11 @@ from app.turnover import (
     empty_turnover,
     parse_sina_kline,
 )
+
+# 测试里关掉，避免单测去拉同花顺日线和分钟线。
+PULSE_AUTO = os.environ.get("MUGUREN_PULSE", "1") != "0"
+PULSE_CONCURRENCY = 4
+PULSE_MISS_TTL = 90
 
 NODE_RE = re.compile(r"^[A-Za-z0-9_]{1,40}$")
 CODE_RE = re.compile(r"^\d{6}$")
@@ -207,6 +227,10 @@ class Hub:
         self.hot_concept_sem: asyncio.Semaphore | None = None
         self.em_industry_names: set[str] = set()
         self.em_industry_task: asyncio.Task | None = None
+        # 短线三列：key 是 sw:801010 或 gn:885333。
+        self.pulse_series: dict[str, dict] = {}
+        self.pulse_miss: dict[str, float] = {}
+        self.pulse_tasks: dict[str, asyncio.Task] = {}
         self.warm_node: str | None = None
         self._warm_task: asyncio.Task | None = None
         self._warm_stop = asyncio.Event()
@@ -225,6 +249,7 @@ class Hub:
                 self._warm_task.cancel()
             self._warm_task = None
         pending = [task for task in self.hot_concept_tasks.values() if not task.done()]
+        pending.extend(task for task in self.pulse_tasks.values() if not task.done())
         if self.em_industry_task is not None and not self.em_industry_task.done():
             pending.append(self.em_industry_task)
         for task in pending:
@@ -1848,6 +1873,375 @@ async def attach_stock_themes(
         return
 
 
+def _pulse_ttls(info: dict) -> tuple[float, float]:
+    """分钟线、日线的缓存秒数。连续竞价里分钟线要勤刷新。"""
+    if info.get("phase") in {"auction", "morning", "afternoon"}:
+        return 180, 600
+    return 6 * 3600, 6 * 3600
+
+
+def _pulse_specs(kind: str, items: list[dict]) -> list[dict]:
+    specs = []
+    seen: set[str] = set()
+    for row in items:
+        row_id = str(row.get("id") or "")
+        if not row_id or row_id in seen:
+            continue
+        if kind == "industry":
+            if row.get("level") == 2 or row_id.startswith("sw2_"):
+                continue
+            code = SW1_CODE_BY_NAME.get(str(row.get("name") or "").strip())
+            if not code:
+                continue
+            seen.add(row_id)
+            specs.append({
+                "row_id": row_id,
+                "key": f"sw:{code}",
+                "market": SW_MARKET,
+                "code": code,
+                "name": str(row.get("name") or ""),
+            })
+        elif kind == "concept":
+            code = str(row.get("platecode") or "").strip()
+            if not code.isdigit():
+                continue
+            seen.add(row_id)
+            specs.append({
+                "row_id": row_id,
+                "key": f"gn:{code}",
+                "market": CONCEPT_MARKET,
+                "code": code,
+                "name": str(row.get("name") or ""),
+            })
+    return specs
+
+
+def _pulse_path(key: str) -> Path:
+    safe = key.replace(":", "_")
+    return CACHE_DIR / "pulse" / f"{safe}.json"
+
+
+def _series_from_disk(payload: dict) -> Series | None:
+    daily_raw = payload.get("daily")
+    minute_raw = payload.get("minutes")
+    if not isinstance(daily_raw, list) or not isinstance(minute_raw, list):
+        return None
+    daily = []
+    for item in daily_raw:
+        if not isinstance(item, list) or len(item) < 3:
+            continue
+        try:
+            daily.append((str(item[0]), float(item[1]), float(item[2])))
+        except (TypeError, ValueError):
+            continue
+    minutes = []
+    for item in minute_raw:
+        if not isinstance(item, list) or len(item) < 3:
+            continue
+        stamp = str(item[0])
+        if len(stamp) != 12:
+            continue
+        try:
+            minutes.append((stamp, float(item[1]), float(item[2])))
+        except (TypeError, ValueError):
+            continue
+    from app.pulse import DailyBar, MinuteBar
+
+    return Series(
+        code=str(payload.get("code") or ""),
+        name=str(payload.get("name") or ""),
+        daily=[DailyBar(date, close, amount) for date, close, amount in daily],
+        minutes=[MinuteBar(stamp[:8], stamp[8:], close, amount) for stamp, close, amount in minutes],
+    )
+
+
+def _read_pulse_disk(key: str) -> dict | None:
+    try:
+        payload = json.loads(_pulse_path(key).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    series = _series_from_disk(payload)
+    if series is None or (not series.daily and not series.minutes):
+        return None
+    try:
+        daily_at = float(payload.get("daily_at") or 0)
+        minute_at = float(payload.get("minute_at") or 0)
+    except (TypeError, ValueError):
+        return None
+    return {"series": series, "daily_at": daily_at, "minute_at": minute_at}
+
+
+def _write_pulse_disk(key: str, record: dict) -> None:
+    series: Series = record["series"]
+    body = {
+        "code": series.code,
+        "name": series.name,
+        "daily_at": record["daily_at"],
+        "minute_at": record["minute_at"],
+        "daily": [[bar.date, bar.close, bar.amount] for bar in series.daily],
+        "minutes": [[bar.date + bar.hhmm, bar.close, bar.amount] for bar in series.minutes],
+    }
+    path = _pulse_path(key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return
+
+
+def _pulse_ready(hub: Hub, specs: list[dict]) -> bool:
+    now = time.monotonic()
+    for spec in specs:
+        key = spec["key"]
+        if key in hub.pulse_series:
+            continue
+        miss_at = hub.pulse_miss.get(key)
+        if miss_at is not None and now - miss_at < PULSE_MISS_TTL:
+            continue
+        return False
+    return True
+
+
+def _pulse_stale(hub: Hub, specs: list[dict], info: dict) -> bool:
+    minute_ttl, daily_ttl = _pulse_ttls(info)
+    now = time.time()
+    for spec in specs:
+        record = hub.pulse_series.get(spec["key"])
+        if record is None:
+            return True
+        if now - float(record["minute_at"]) >= minute_ttl or now - float(record["daily_at"]) >= daily_ttl:
+            return True
+    return False
+
+
+def _blank_pulse_rows(items: list[dict]) -> None:
+    for row in items:
+        row.update(blank_pulse())
+
+
+def _apply_pulse(kind: str, items: list[dict], specs: list[dict], hub: Hub) -> None:
+    series_by_id = {}
+    for spec in specs:
+        record = hub.pulse_series.get(spec["key"])
+        if record is not None:
+            series_by_id[spec["row_id"]] = record["series"]
+    score_boards(items, series_by_id, kind=kind)
+    # 收盘后 15:00 的累计成交额就是全天。分钟线缺失时，日线成交额可以做同一个比较。
+    # 盘中不用日线全天均额，缺分钟线就留空。
+    if session_info().get("phase") in {"post", "closed", "weekend", "pre"}:
+        from app.pulse import close_amount_ratio
+
+        for spec in specs:
+            record = hub.pulse_series.get(spec["key"])
+            if record is None:
+                continue
+            row = next((item for item in items if str(item.get("id") or "") == spec["row_id"]), None)
+            if row is None or row.get("amt_ratio") is not None:
+                continue
+            row["amt_ratio"] = close_amount_ratio(record["series"])
+
+
+def _attach_board_pulse(hub: Hub, data: dict, kind: str, parent: str | None) -> None:
+    """把已缓存的日线和分钟线算进板块行。没齐之前三列留空，不挡住板块列表。"""
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return
+    if parent or kind not in {"industry", "concept"} or not PULSE_AUTO:
+        _blank_pulse_rows(items)
+        data["pulse_ready"] = True
+        return
+    specs = _pulse_specs(kind, items)
+    if not specs:
+        _blank_pulse_rows(items)
+        data["pulse_ready"] = True
+        return
+    info = session_info()
+    have_daily = 0
+    for spec in specs:
+        record = hub.pulse_series.get(spec["key"])
+        if record is not None and len(record["series"].daily) >= 6:
+            have_daily += 1
+    can_score = have_daily >= (24 if kind == "industry" else 40)
+    task = hub.pulse_tasks.get(kind)
+    running = task is not None and not task.done()
+    if can_score:
+        _apply_pulse(kind, items, specs, hub)
+    else:
+        _blank_pulse_rows(items)
+    # 后台还在补的时候先让页面再取一次，已经算出来的行可以先显示。
+    data["pulse_ready"] = can_score and not running and _pulse_ready(hub, specs)
+    if running or not data["pulse_ready"] or _pulse_stale(hub, specs, info):
+        _kick_pulse(hub, kind, specs)
+
+
+def _kick_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
+    task = hub.pulse_tasks.get(kind)
+    if task is not None and not task.done():
+        return
+    task = asyncio.create_task(_refresh_pulse(hub, kind, specs), name=f"pulse-{kind}")
+    task.add_done_callback(_consume_task_error)
+    hub.pulse_tasks[kind] = task
+
+
+def _line_has_bars(text: str) -> bool:
+    if "quotebridge" not in text or "{" not in text:
+        return False
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return False
+    try:
+        payload = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return False
+    data = payload.get("data") if isinstance(payload, dict) else None
+    return isinstance(data, str) and bool(data.strip())
+
+
+async def _ths_line(hub: Hub, market: str, code: str, period: str, tail: str) -> str:
+    url = f"https://d.10jqka.com.cn/v6/line/{market}_{code}/{period}/{tail}.js"
+    last: Exception | None = None
+    for attempt in range(5):
+        try:
+            text = await _request(hub, url, None, 12, "同花顺")
+        except UpstreamError as exc:
+            last = exc
+            await asyncio.sleep(0.4 * (attempt + 1))
+            continue
+        # 同花顺偶发返回空 data。空结果不能当成没有历史。
+        if _line_has_bars(text):
+            return text
+        last = UpstreamError("同花顺", "指数线没有返回")
+        await asyncio.sleep(0.4 * (attempt + 1))
+    raise last or UpstreamError("同花顺", "指数线没有返回")
+
+
+async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_ttl: float, daily_ttl: float) -> dict:
+    now = time.time()
+    daily = record["series"].daily if record else []
+    minutes = record["series"].minutes if record else []
+    daily_at = float(record["daily_at"]) if record else 0.0
+    minute_at = float(record["minute_at"]) if record else 0.0
+    name = record["series"].name if record else ""
+
+    daily_error: Exception | None = None
+    if not daily or now - daily_at >= daily_ttl:
+        try:
+            year = int(session_info()["now"][:4])
+            text = await _ths_line(hub, spec["market"], spec["code"], DAILY_PERIOD, str(year))
+            got = line_name(text)
+            if got and spec["name"] and got != spec["name"]:
+                raise UpstreamError("同花顺", f"{spec['code']} 指数名对不上")
+            fetched = parse_daily(text)
+            if len(fetched) < 8:
+                try:
+                    prev = await _ths_line(hub, spec["market"], spec["code"], DAILY_PERIOD, str(year - 1))
+                except UpstreamError:
+                    prev = ""
+                if prev:
+                    fetched = merge_daily(parse_daily(prev), fetched)
+            if len(fetched) < 6:
+                raise UpstreamError("同花顺", f"{spec['code']} 日线不够")
+            daily = fetched
+            daily_at = now
+            if got:
+                name = got
+        except Exception as exc:
+            daily_error = exc
+            if not daily:
+                daily = []
+
+    minute_error: Exception | None = None
+    if not minutes or now - minute_at >= minute_ttl:
+        try:
+            text = await _ths_line(hub, spec["market"], spec["code"], MINUTE_PERIOD, MINUTE_TAIL)
+            got = line_name(text)
+            if got and spec["name"] and got != spec["name"]:
+                raise UpstreamError("同花顺", f"{spec['code']} 指数名对不上")
+            fetched_minutes = parse_minutes(text)
+            if len(fetched_minutes) < 240:
+                raise UpstreamError("同花顺", f"{spec['code']} 分钟线不够")
+            minutes = fetched_minutes
+            minute_at = now
+            if got:
+                name = got
+        except Exception as exc:
+            minute_error = exc
+            # 分钟线拿不到时，较5日成交额留空。已有的旧分钟线可以继续用。
+            if not minutes:
+                minutes = []
+
+    if len(daily) < 6 and len(minutes) < 240:
+        raise daily_error or minute_error or UpstreamError("同花顺", f"{spec['code']} 日线和分钟线都没有")
+
+    series = Series(code=spec["code"], name=name or spec["name"], daily=daily, minutes=minutes)
+    # 缺的那一段把时间戳留在过去，下一轮还会再取。
+    if len(daily) < 6:
+        daily_at = 0.0
+    if len(minutes) < 240:
+        minute_at = 0.0
+    return {"series": series, "daily_at": daily_at, "minute_at": minute_at}
+
+
+async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
+    info = session_info()
+    minute_ttl, daily_ttl = _pulse_ttls(info)
+    semaphore = asyncio.Semaphore(PULSE_CONCURRENCY)
+
+    async def one(spec: dict) -> None:
+        key = spec["key"]
+        async with semaphore:
+            record = hub.pulse_series.get(key)
+            if record is None:
+                disk = _read_pulse_disk(key)
+                if disk is not None:
+                    hub.pulse_series[key] = disk
+                    record = disk
+            now = time.time()
+            fresh = (
+                record is not None
+                and now - float(record["daily_at"]) < daily_ttl
+                and now - float(record["minute_at"]) < minute_ttl
+            )
+            if fresh:
+                hub.pulse_miss.pop(key, None)
+                return
+            try:
+                updated = await _fetch_pulse_series(hub, spec, record, minute_ttl, daily_ttl)
+            except Exception:
+                if record is None:
+                    hub.pulse_miss[key] = time.monotonic()
+                return
+            hub.pulse_series[key] = updated
+            # 日线或分钟线仍缺时，不算完成，后面再补。
+            series = updated["series"]
+            if len(series.daily) < 6 or len(series.minutes) < 240:
+                hub.pulse_miss[key] = time.monotonic()
+            else:
+                hub.pulse_miss.pop(key, None)
+            _write_pulse_disk(key, updated)
+
+    pending = list(specs)
+    for attempt in range(3):
+        await asyncio.gather(*(one(spec) for spec in pending), return_exceptions=True)
+        pending = [
+            spec for spec in pending
+            if spec["key"] not in hub.pulse_series
+            or len(hub.pulse_series[spec["key"]]["series"].daily) < 6
+            or len(hub.pulse_series[spec["key"]]["series"].minutes) < 240
+        ]
+        if not pending or attempt == 2:
+            break
+        await asyncio.sleep(6)
+    current = hub.pulse_tasks.get(kind)
+    if current is asyncio.current_task():
+        hub.pulse_tasks.pop(kind, None)
+
+
 async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[dict, bool]:
     info = session_info()
     if kind not in {"industry", "concept"}:
@@ -1877,7 +2271,9 @@ async def get_boards(hub: Hub, kind: str, parent: str | None = None) -> tuple[di
         stale = CONCEPT_BOARD_STALE
         _seed_concept_board(hub)
     cache_key = f"boards-sw2-{parent}" if parent else f"boards-{kind}"
-    return await hub.store.fetch(cache_key, ttl, factory, stale=stale, fail_cooldown=20, prefer_stale=True)
+    data, stale_flag = await hub.store.fetch(cache_key, ttl, factory, stale=stale, fail_cooldown=20, prefer_stale=True)
+    _attach_board_pulse(hub, data, kind, parent)
+    return data, stale_flag
 
 
 async def _sina_page(hub: Hub, node: str, page: int, num: int, sort: str):
@@ -4243,6 +4639,11 @@ def board_public(row: dict) -> dict:
         "parent_name": row.get("parent_name"),
         "net": row.get("net"),
         "net_ratio": row.get("net_ratio"),
+        "persist_5": row.get("persist_5"),
+        "ret_5": row.get("ret_5"),
+        "ret_5_rank": row.get("ret_5_rank"),
+        "ret_5_total": row.get("ret_5_total"),
+        "amt_ratio": row.get("amt_ratio"),
     }
     if kept["pinyin"] is None and kept["name"]:
         full, initials = pinyin_keys(kept["name"])

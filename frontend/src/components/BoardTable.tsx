@@ -1,9 +1,44 @@
 import type { Board } from "../types"
 import { num, pct, toneClass } from "../format"
 
+const PERSIST_TITLE =
+  "近 5 个交易日（含今天）里，指数涨幅排进同类前 20% 的天数。前 20% 按当天有涨幅的板块数四舍五入，至少 1 名。今天用截至当前的指数涨幅。还没有今天的 K 线时，用最近 5 个已完成交易日。申万一级用同花顺上的申万行业指数，不是左侧「均涨幅」的成分简单平均。概念用同花顺概念指数。缺日线时显示 —。"
+
+const RET_TITLE =
+  "近 5 个交易日的指数涨幅：最新价相对 5 个交易日前收盘，含今天。这里显示涨幅，不是排名。悬停给出同类排名。申万一级用行业指数，概念用概念指数。"
+
+const AMT_TITLE =
+  "今日截至当前这一分钟的指数成交额，除以前 5 个交易日同一分钟的平均成交额。盘中按同花顺 1 分钟线从开盘累加。收盘后这一分钟是 15:00，累加后等于全天；这时如果分钟线缺失，改用日线成交额，因为收盘后全天就是同一时刻。盘中没有分钟线时显示 —，不用前 5 日全天均额代替。"
+
+const LEVEL2_PULSE_TITLE = "申万二级没有核对过的同花顺指数代码，这三列留空，不用别的行业分类代替。"
+
 function cell(value: number | null | undefined, digits = 0) {
   if (value == null) return "—"
   return num(value, digits)
+}
+
+function ratioText(value: number | null | undefined) {
+  if (value == null || Number.isNaN(value)) return "—"
+  return value.toFixed(2)
+}
+
+function persistTitle(item: Board, drill: boolean) {
+  if (drill) return LEVEL2_PULSE_TITLE
+  if (item.persist_5 == null) return "没有足够的日线，不算 0"
+  return `近 5 个交易日里 ${item.persist_5} 天涨幅进入同类前 20%`
+}
+
+function retTitle(item: Board, drill: boolean) {
+  if (drill) return LEVEL2_PULSE_TITLE
+  if (item.ret_5 == null) return "没有足够的日线"
+  const rank = item.ret_5_rank == null || item.ret_5_total == null ? "" : `，同类 ${item.ret_5_total} 个里排第 ${item.ret_5_rank}`
+  return `近 5 日涨幅 ${pct(item.ret_5)}${rank}`
+}
+
+function amtTitle(item: Board, drill: boolean) {
+  if (drill) return LEVEL2_PULSE_TITLE
+  if (item.amt_ratio == null) return "没有同一分钟的历史成交额"
+  return `今日截至当前这一分钟的成交额，是前 5 个交易日同一分钟平均成交额的 ${item.amt_ratio.toFixed(2)} 倍`
 }
 
 export function BoardTable({
@@ -68,7 +103,7 @@ export function BoardTable({
       {error && <p className="px-3 py-4 text-sm text-up">{error}</p>}
       {!error && (
         <div className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
-          <table className="dense w-full min-w-[640px] border-collapse text-left text-[12px]">
+          <table className="dense w-max min-w-full border-collapse text-left text-[12px]">
             <thead className="sticky top-0 bg-panel text-[11px] text-muted">
               <tr>
                 <th className="font-normal">名称</th>
@@ -82,6 +117,9 @@ export function BoardTable({
                   <th key={label} className="compact-count font-normal">{label}</th>
                 ))}
                 <th className="font-normal">领涨</th>
+                <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : PERSIST_TITLE}>5日持续性</th>
+                <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : RET_TITLE}>5日涨幅比</th>
+                <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : AMT_TITLE}>较5日成交额</th>
               </tr>
             </thead>
             <tbody>
@@ -122,11 +160,14 @@ export function BoardTable({
                     <span>{item.leader_name || "—"}</span>
                     <span className={`num ml-1 ${toneClass(item.leader_pct)}`}>{item.leader_pct == null ? "" : pct(item.leader_pct)}</span>
                   </td>
+                  <td className="pulse-col num" title={persistTitle(item, Boolean(drillParent))}>{item.persist_5 == null ? "—" : item.persist_5}</td>
+                  <td className={`pulse-col num ${toneClass(item.ret_5)}`} title={retTitle(item, Boolean(drillParent))}>{pct(item.ret_5)}</td>
+                  <td className={`pulse-col num ${toneClass(item.amt_ratio == null ? null : item.amt_ratio - 1)}`} title={amtTitle(item, Boolean(drillParent))}>{ratioText(item.amt_ratio)}</td>
                 </tr>
               ))}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={kind === "industry" ? 11 : 9} className="px-3 py-6 text-muted">
+                  <td colSpan={kind === "industry" ? 14 : 12} className="px-3 py-6 text-muted">
                     {loading ? (kind === "concept" ? "概念加载中" : drillParent ? "申万二级加载中" : "申万一级加载中") : "板块列表还是空的"}
                   </td>
                 </tr>

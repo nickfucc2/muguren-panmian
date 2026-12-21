@@ -106,6 +106,11 @@ export interface Board {
   parent_name?: string | null
   net?: number | null
   net_ratio?: number | null
+  persist_5?: number | null
+  ret_5?: number | null
+  ret_5_rank?: number | null
+  ret_5_total?: number | null
+  amt_ratio?: number | null
 }
 
 export interface Stock {
