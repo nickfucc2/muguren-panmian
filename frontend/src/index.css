@@ -66,6 +66,21 @@ body {
   white-space: nowrap;
 }
 
+/* 短线三列用用户给的全称，不折行、不截成省略号。放不下时整表横向滚动。 */
+.dense th.pulse-col,
+.dense td.pulse-col {
+  padding-left: 6px;
+  padding-right: 6px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* 滚到最右时，最后一列不要贴着面板边缘被切掉。 */
+.dense th.pulse-col:last-child,
+.dense td.pulse-col:last-child {
+  padding-right: 10px;
+}
+
 /* Phones: a bit more row padding so rows are tappable, still denser than a default table. */
 @media (max-width: 639px) {
   .dense th,

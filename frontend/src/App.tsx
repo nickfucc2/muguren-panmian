@@ -205,16 +205,17 @@ export default function App() {
       }
       if (first && boardsByKind.current[kind].length === 0) setBoardsLoading(true)
       try {
-        const res = await api<{ items: Board[]; source: string }>(`/api/boards?kind=${kind}`)
+        const res = await api<{ items: Board[]; source: string; pulse_ready?: boolean }>(`/api/boards?kind=${kind}`)
         if (!dead) {
           const items = res.data.items.filter((item) => item.kind === kind)
           boardsByKind.current[kind] = items
           setBoards(items)
           setErrors((prev) => ({ ...prev, boards: "" }))
           const partial = kind === "concept" && items.slice(0, 24).some((item) => item.pct != null && item.up == null)
-          if (partial && refills < 4) {
+          const pulseWait = res.data.pulse_ready === false
+          if ((partial && refills < 4) || (pulseWait && refills < 40)) {
             refills += 1
-            timer = window.setTimeout(run, 2500)
+            timer = window.setTimeout(run, pulseWait ? 4000 : 2500)
             return
           }
         }
