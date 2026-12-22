@@ -105,6 +105,7 @@ from app.pulse import (
     merge_daily,
     parse_daily,
     parse_minutes,
+    parse_realhead_quote,
     score_boards,
 )
 from app.rhythm import close_statuses, is_new_high, march_status, rhythm_action, wider_anchor
@@ -123,7 +124,7 @@ from app.turnover import (
 PULSE_AUTO = os.environ.get("MUGUREN_PULSE", "1") != "0"
 # 测试里关掉全市场快照循环，避免单测启动时去翻全市场名单。
 MARKET_SNAP_AUTO = os.environ.get("MUGUREN_MARKET_SNAP", "1") != "0"
-PULSE_CONCURRENCY = 4
+PULSE_CONCURRENCY = 8
 PULSE_MISS_TTL = 90
 
 NODE_RE = re.compile(r"^[A-Za-z0-9_]{1,40}$")
@@ -1918,6 +1919,15 @@ def _pulse_ttls(info: dict) -> tuple[float, float]:
     return 6 * 3600, 6 * 3600
 
 
+def _pulse_quote_ttl(info: dict) -> float:
+    """实时涨幅的缓存秒数。排名要跟着盘中报价走，不能停在几分钟前的快照。"""
+    if info.get("phase") in {"auction", "morning", "afternoon"}:
+        return 20
+    if info.get("phase") == "lunch":
+        return 60
+    return 6 * 3600
+
+
 def _pulse_specs(kind: str, items: list[dict]) -> list[dict]:
     specs = []
     seen: set[str] = set()
@@ -1985,11 +1995,24 @@ def _series_from_disk(payload: dict) -> Series | None:
             continue
     from app.pulse import DailyBar, MinuteBar
 
+    quote_close = payload.get("quote_close")
+    quote_pct = payload.get("quote_pct")
+    try:
+        quote_close = None if quote_close is None else float(quote_close)
+    except (TypeError, ValueError):
+        quote_close = None
+    try:
+        quote_pct = None if quote_pct is None else float(quote_pct)
+    except (TypeError, ValueError):
+        quote_pct = None
     return Series(
         code=str(payload.get("code") or ""),
         name=str(payload.get("name") or ""),
         daily=[DailyBar(date, close, amount) for date, close, amount in daily],
         minutes=[MinuteBar(stamp[:8], stamp[8:], close, amount) for stamp, close, amount in minutes],
+        quote_date=str(payload.get("quote_date") or ""),
+        quote_close=quote_close,
+        quote_pct=quote_pct,
     )
 
 
@@ -2006,9 +2029,10 @@ def _read_pulse_disk(key: str) -> dict | None:
     try:
         daily_at = float(payload.get("daily_at") or 0)
         minute_at = float(payload.get("minute_at") or 0)
+        quote_at = float(payload.get("quote_at") or 0)
     except (TypeError, ValueError):
         return None
-    return {"series": series, "daily_at": daily_at, "minute_at": minute_at}
+    return {"series": series, "daily_at": daily_at, "minute_at": minute_at, "quote_at": quote_at}
 
 
 def _write_pulse_disk(key: str, record: dict) -> None:
@@ -2018,6 +2042,10 @@ def _write_pulse_disk(key: str, record: dict) -> None:
         "name": series.name,
         "daily_at": record["daily_at"],
         "minute_at": record["minute_at"],
+        "quote_at": record.get("quote_at") or 0,
+        "quote_date": series.quote_date,
+        "quote_close": series.quote_close,
+        "quote_pct": series.quote_pct,
         "daily": [[bar.date, bar.close, bar.amount] for bar in series.daily],
         "minutes": [[bar.date + bar.hhmm, bar.close, bar.amount] for bar in series.minutes],
     }
@@ -2046,12 +2074,15 @@ def _pulse_ready(hub: Hub, specs: list[dict]) -> bool:
 
 def _pulse_stale(hub: Hub, specs: list[dict], info: dict) -> bool:
     minute_ttl, daily_ttl = _pulse_ttls(info)
+    quote_ttl = _pulse_quote_ttl(info)
     now = time.time()
     for spec in specs:
         record = hub.pulse_series.get(spec["key"])
         if record is None:
             return True
         if now - float(record["minute_at"]) >= minute_ttl or now - float(record["daily_at"]) >= daily_ttl:
+            return True
+        if now - float(record.get("quote_at") or 0) >= quote_ttl:
             return True
     return False
 
@@ -2158,12 +2189,16 @@ async def _ths_line(hub: Hub, market: str, code: str, period: str, tail: str) ->
     raise last or UpstreamError("同花顺", "指数线没有返回")
 
 
-async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_ttl: float, daily_ttl: float) -> dict:
+async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_ttl: float, daily_ttl: float, quote_ttl: float) -> dict:
     now = time.time()
     daily = record["series"].daily if record else []
     minutes = record["series"].minutes if record else []
     daily_at = float(record["daily_at"]) if record else 0.0
     minute_at = float(record["minute_at"]) if record else 0.0
+    quote_at = float(record.get("quote_at") or 0) if record else 0.0
+    quote_date = record["series"].quote_date if record else ""
+    quote_close = record["series"].quote_close if record else None
+    quote_pct = record["series"].quote_pct if record else None
     name = record["series"].name if record else ""
 
     daily_error: Exception | None = None
@@ -2213,21 +2248,60 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
             if not minutes:
                 minutes = []
 
+    if not quote_date or now - quote_at >= quote_ttl:
+        quote_error: Exception | None = None
+        attempts = 2 if quote_date else 5
+        for attempt in range(attempts):
+            try:
+                text = await _request(
+                    hub,
+                    f"https://d.10jqka.com.cn/v6/realhead/{spec['market']}_{spec['code']}/last.js",
+                    None,
+                    8,
+                    "同花顺",
+                )
+                got_date, got_close, got_pct = parse_realhead_quote(text)
+                if got_date and (got_pct is not None or got_close is not None):
+                    quote_date = got_date
+                    quote_close = got_close
+                    quote_pct = got_pct
+                    quote_at = now
+                    quote_error = None
+                    break
+                quote_error = UpstreamError("同花顺", f"{spec['code']} 实时涨幅没有返回")
+            except Exception as exc:
+                quote_error = exc
+            await asyncio.sleep(0.3 * (attempt + 1))
+        # 实时报价失败时，今天仍可用已有日线或分钟线。没有今天的涨幅就留空。
+        if quote_error is not None and not quote_date:
+            quote_at = 0.0
+
     if len(daily) < 6 and len(minutes) < 240:
         raise daily_error or minute_error or UpstreamError("同花顺", f"{spec['code']} 日线和分钟线都没有")
 
-    series = Series(code=spec["code"], name=name or spec["name"], daily=daily, minutes=minutes)
+    series = Series(
+        code=spec["code"],
+        name=name or spec["name"],
+        daily=daily,
+        minutes=minutes,
+        quote_date=quote_date,
+        quote_close=quote_close,
+        quote_pct=quote_pct,
+    )
     # 缺的那一段把时间戳留在过去，下一轮还会再取。
     if len(daily) < 6:
         daily_at = 0.0
     if len(minutes) < 240:
         minute_at = 0.0
-    return {"series": series, "daily_at": daily_at, "minute_at": minute_at}
+    if not quote_date:
+        quote_at = 0.0
+    return {"series": series, "daily_at": daily_at, "minute_at": minute_at, "quote_at": quote_at}
 
 
 async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
     info = session_info()
     minute_ttl, daily_ttl = _pulse_ttls(info)
+    quote_ttl = _pulse_quote_ttl(info)
     semaphore = asyncio.Semaphore(PULSE_CONCURRENCY)
 
     async def one(spec: dict) -> None:
@@ -2244,12 +2318,13 @@ async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
                 record is not None
                 and now - float(record["daily_at"]) < daily_ttl
                 and now - float(record["minute_at"]) < minute_ttl
+                and now - float(record.get("quote_at") or 0) < quote_ttl
             )
             if fresh:
                 hub.pulse_miss.pop(key, None)
                 return
             try:
-                updated = await _fetch_pulse_series(hub, spec, record, minute_ttl, daily_ttl)
+                updated = await _fetch_pulse_series(hub, spec, record, minute_ttl, daily_ttl, quote_ttl)
             except Exception:
                 if record is None:
                     hub.pulse_miss[key] = time.monotonic()
