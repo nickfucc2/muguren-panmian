@@ -552,7 +552,7 @@ export default function App() {
           setSelection({ id: hit.id, name: hit.name, kind: hit.kind, pinned: true })
         }}
       />
-      <main className="mx-auto min-w-0 max-w-[1680px] px-2 pb-4">
+      <main className="min-w-0 w-full px-2 pb-4">
         <IndexStrip
           items={indices?.items || []}
           error={errors.indices}
