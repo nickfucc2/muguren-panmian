@@ -6,8 +6,10 @@ from app.pulse import (
     close_amount_ratio,
     parse_daily,
     parse_minutes,
+    parse_realhead_quote,
+    persist_window_dates,
     score_boards,
-    top_cut,
+    _persist_returns,
 )
 
 
@@ -26,14 +28,6 @@ def _series(code: str, closes: list[tuple[str, float]], minutes: list[MinuteBar]
         daily=[_daily(date, close) for date, close in closes],
         minutes=minutes or [],
     )
-
-
-def test_top_cut_rounds_and_keeps_at_least_one():
-    assert top_cut(31) == 6
-    assert top_cut(294) == 59
-    assert top_cut(5) == 1
-    assert top_cut(1) == 1
-    assert top_cut(0) == 0
 
 
 def test_parse_daily_and_minute_use_close_and_amount():
@@ -137,7 +131,7 @@ def test_score_boards_return_and_rank():
     assert rows[0]["ret_5"] > rows[23]["ret_5"]
 
 
-def test_persistence_counts_days_in_top_fifth_and_includes_today():
+def test_persistence_counts_days_in_top_ten_and_includes_today():
     rows = [{"id": f"b{i}"} for i in range(40)]
     series = {}
     dates = ["20261211", "20261214", "20261215", "20261216", "20261217", "20261218", "20261221"]
@@ -146,15 +140,130 @@ def test_persistence_counts_days_in_top_fifth_and_includes_today():
         price = 100.0
         closes.append((dates[0], price))
         for date in dates[1:]:
-            # 前 8 名每天涨 3%，其余每天只涨 0.1%。40 个里前 20% 是 8 名。
-            price *= 1.03 if index < 8 else 1.001
+            # 前 10 名每天涨 3%，其余每天只涨 0.1%。
+            price *= 1.03 if index < 10 else 1.001
             closes.append((date, price))
         series[f"b{index}"] = _series(f"b{index}", closes)
     score_boards(rows, series, kind="concept")
     assert rows[0]["persist_5"] == 5
-    assert rows[7]["persist_5"] == 5
-    assert rows[8]["persist_5"] == 0
+    assert rows[9]["persist_5"] == 5
+    assert rows[10]["persist_5"] == 0
     assert rows[0]["ret_5_rank"] == 1
+
+
+def test_persistence_counts_ties_at_tenth_place():
+    rows = [{"id": f"b{i}"} for i in range(24)]
+    series = {}
+    dates = ["20261211", "20261214", "20261215", "20261216", "20261217", "20261218", "20261221"]
+    for index in range(24):
+        closes = []
+        price = 100.0
+        closes.append((dates[0], price))
+        for date in dates[1:]:
+            # 第 10、11 名每天涨幅相同，并列第 10，都应算进入前 10。
+            if index < 9:
+                step = 0.03 - index * 0.001
+            elif index in {9, 10}:
+                step = 0.02
+            else:
+                step = 0.001
+            price *= 1 + step
+            closes.append((date, price))
+        series[f"b{index}"] = _series(f"b{index}", closes)
+    score_boards(rows, series, kind="industry")
+    assert rows[8]["persist_5"] == 5
+    assert rows[9]["persist_5"] == 5
+    assert rows[10]["persist_5"] == 5
+    assert rows[11]["persist_5"] == 0
+
+
+def test_persist_window_keeps_today_when_industry_coverage_is_thin():
+    dates = ["20261214", "20261215", "20261216", "20261217", "20261218", "20261221", "20261222"]
+    rows = [{"id": f"b{i}"} for i in range(31)]
+    series = {}
+    persist_maps = []
+    for index in range(31):
+        closes = [(dates[0], 100.0)]
+        price = 100.0
+        last_dates = dates[1:] if index < 15 else dates[1:-1]
+        for date in last_dates:
+            price *= 1.02 if index < 10 else 1.001
+            closes.append((date, price))
+        item = _series(f"b{index}", closes)
+        series[f"b{index}"] = item
+        persist_maps.append(_persist_returns(item))
+    window = persist_window_dates(persist_maps, 24)
+    assert window == ["20261216", "20261217", "20261218", "20261221", "20261222"]
+    score_boards(rows, series, kind="industry")
+    assert rows[0]["persist_5"] == 5
+    assert rows[14]["persist_5"] == 0
+    assert rows[15]["persist_5"] is None
+    assert rows[15]["persist_5"] != 0
+
+
+def test_today_quote_pct_is_used_for_persistence():
+    dates = ["20261214", "20261215", "20261216", "20261217", "20261218", "20261221"]
+    rows = [{"id": f"b{i}"} for i in range(24)]
+    series = {}
+    for index in range(24):
+        closes = [(dates[0], 100.0)]
+        price = 100.0
+        for date in dates[1:]:
+            price *= 1.02 if index < 10 else 1.001
+            closes.append((date, price))
+        item = _series(f"b{index}", closes)
+        # 日线和分钟线都还没有今天。实时涨幅反过来，用来确认窗口含今天。
+        item.quote_date = "20261222"
+        item.quote_pct = -20.0 if index < 10 else 20.0
+        series[f"b{index}"] = item
+    score_boards(rows, series, kind="industry")
+    assert rows[0]["persist_5"] == 4
+    assert rows[23]["persist_5"] == 1
+    # 今天的实时涨幅也要进入 5 日涨幅排名。
+    assert rows[23]["ret_5"] is not None
+    assert rows[23]["ret_5_rank"] is not None
+    assert rows[23]["ret_5"] > rows[0]["ret_5"]
+    assert rows[23]["ret_5_rank"] < rows[0]["ret_5_rank"]
+
+
+def test_rank_updates_when_today_quote_changes():
+    dates = ["20261214", "20261215", "20261216", "20261217", "20261218", "20261221"]
+    rows = [{"id": f"b{i}"} for i in range(24)]
+    series = {}
+    for index in range(24):
+        closes = [(dates[0], 100.0)]
+        price = 100.0
+        for date in dates[1:]:
+            price *= 1.01
+            closes.append((date, price))
+        item = _series(f"b{index}", closes)
+        item.quote_date = "20261222"
+        item.quote_close = price * (1.05 if index == 0 else 1.0)
+        item.quote_pct = 5.0 if index == 0 else 0.0
+        series[f"b{index}"] = item
+    score_boards(rows, series, kind="industry")
+    assert rows[0]["ret_5_rank"] == 1
+    first_ret = rows[0]["ret_5"]
+
+    series["b0"].quote_close = series["b0"].daily[-1].close * 0.9
+    series["b0"].quote_pct = -10.0
+    series["b1"].quote_close = series["b1"].daily[-1].close * 1.08
+    series["b1"].quote_pct = 8.0
+    score_boards(rows, series, kind="industry")
+    assert rows[1]["ret_5_rank"] == 1
+    assert rows[0]["ret_5_rank"] != 1
+    assert rows[0]["ret_5"] < first_ret
+
+
+def test_parse_realhead_quote_reads_price_pct_and_date():
+    text = (
+        'quotebridge_v6_realhead_120_801780_last({"items":{"10":"4392.500",'
+        '"199112":"1.00","time":"2026-12-22 14:35:31 北京时间","name":"银行"}})'
+    )
+    date, close, pct = parse_realhead_quote(text)
+    assert date == "20261222"
+    assert close == 4392.5
+    assert pct == 1.0
 
 
 def test_close_amount_ratio_uses_daily_full_day_amounts():
@@ -183,6 +292,8 @@ def test_missing_history_stays_blank_not_zero():
     score_boards(rows, series, kind="concept")
     assert rows[0]["persist_5"] is None
     assert rows[0]["ret_5"] is None
+    assert rows[0]["ret_5_rank"] is None
     assert rows[0]["amt_ratio"] is None
     assert rows[0]["persist_5"] != 0
     assert rows[1]["ret_5"] is not None
+    assert rows[1]["ret_5_rank"] is not None

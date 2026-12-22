@@ -1,4 +1,4 @@
-"""板块短线三列：5日持续性、5日涨幅比、较5日成交额。
+"""板块短线三列：5日持续性、5日涨幅排名、较5日成交额。
 
 只做计算和解析。行情拉取和缓存放在 market 里，避免这里依赖网络。
 """
@@ -50,7 +50,7 @@ DAILY_PERIOD = "02"
 MINUTE_PERIOD = "60"
 MINUTE_TAIL = "last1600"
 
-TOP_FRACTION = 0.2
+TOP_N = 10
 WINDOW = 5
 MIN_UNIVERSE = {"industry": 24, "concept": 40}
 # 开盘后第一根分钟线允许晚到 09:35。再晚就当作当天分时不完整。
@@ -78,6 +78,9 @@ class Series:
     name: str
     daily: list[DailyBar]
     minutes: list[MinuteBar]
+    quote_date: str = ""
+    quote_close: float | None = None
+    quote_pct: float | None = None
 
 
 def blank_pulse() -> dict:
@@ -88,13 +91,6 @@ def blank_pulse() -> dict:
         "ret_5_total": None,
         "amt_ratio": None,
     }
-
-
-def top_cut(n: int) -> int:
-    """同类涨幅前 20%，四舍五入，至少 1 名。"""
-    if n <= 0:
-        return 0
-    return max(1, int(n * TOP_FRACTION + 0.5))
 
 
 def _payload(text: str) -> dict | None:
@@ -197,12 +193,25 @@ def _returns(closes: list[tuple[str, float]]) -> dict[str, float]:
     return out
 
 
-def _window_dates(return_maps: list[dict[str, float]], min_universe: int) -> list[str]:
+def _coverage(return_maps: list[dict[str, float]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for mapping in return_maps:
         for date in mapping:
             counts[date] = counts.get(date, 0) + 1
-    eligible = [date for date, count in counts.items() if count >= min_universe]
+    return counts
+
+
+def persist_window_dates(return_maps: list[dict[str, float]], min_universe: int) -> list[str]:
+    """近 5 日窗口。最近一天只要已有涨幅就纳入，避免盘中覆盖不足时把今天剔掉。"""
+    counts = _coverage(return_maps)
+    if not counts:
+        return []
+    latest = max(counts)
+    eligible = [
+        date
+        for date, count in counts.items()
+        if count >= min_universe or (date == latest and count > 0)
+    ]
     eligible.sort()
     if len(eligible) < WINDOW:
         return []
@@ -230,14 +239,74 @@ def _rank_map(values: dict[str, float]) -> dict[str, int]:
     return ranks
 
 
-def _in_front(pct: float, day_pcts: list[float]) -> bool:
-    if not day_pcts:
-        return False
-    ordered = sorted(day_pcts, reverse=True)
-    cut = top_cut(len(ordered))
-    if cut <= 0 or cut > len(ordered):
-        return False
-    return pct >= ordered[cut - 1]
+def parse_realhead_quote(text: str) -> tuple[str, float | None, float | None]:
+    """同花顺 realhead：10 是现价，199112 是涨幅，时间里带日期。"""
+    start = text.find("(")
+    end = text.rfind(")")
+    if start < 0 or end <= start:
+        return "", None, None
+    try:
+        payload = json.loads(text[start + 1 : end])
+    except json.JSONDecodeError:
+        return "", None, None
+    if not isinstance(payload, dict):
+        return "", None, None
+    items = payload.get("items")
+    if not isinstance(items, dict):
+        return "", None, None
+    stamp = str(items.get("time") or items.get("updateTime") or "")
+    digits = "".join(ch for ch in stamp if ch.isdigit())
+    date = digits[:8] if len(digits) >= 8 else ""
+    close = None
+    pct = None
+    try:
+        close = float(items["10"])
+    except (KeyError, TypeError, ValueError):
+        close = None
+    try:
+        pct = float(items["199112"])
+    except (KeyError, TypeError, ValueError):
+        pct = None
+    if close is not None and close <= 0:
+        close = None
+    return date, close, pct
+
+
+def _quote_close(series: Series) -> float | None:
+    if series.quote_close is not None and series.quote_close > 0:
+        return series.quote_close
+    if not series.quote_date or series.quote_pct is None:
+        return None
+    prior = [bar.close for bar in series.daily if bar.date < series.quote_date and bar.close > 0]
+    if not prior:
+        return None
+    return prior[-1] * (1 + series.quote_pct / 100)
+
+
+def _rank_closes(series: Series) -> list[tuple[str, float]]:
+    """排名用的收盘序列。今天优先用实时价，盘中才会跟着刷新。"""
+    rows = _closes(series)
+    close = _quote_close(series)
+    if not series.quote_date or close is None:
+        return rows
+    if rows and rows[-1][0] == series.quote_date:
+        rows[-1] = (series.quote_date, close)
+    elif not rows or rows[-1][0] < series.quote_date:
+        rows.append((series.quote_date, close))
+    return rows
+
+
+def _persist_returns(series: Series) -> dict[str, float]:
+    """历史日用日线涨幅。今天优先用截至当前的实时涨幅。"""
+    mapping = _returns(_rank_closes(series))
+    if series.quote_date and series.quote_pct is not None:
+        mapping[series.quote_date] = series.quote_pct
+    return mapping
+
+
+def _in_top_n(board_id: str, day: dict[str, float], n: int = TOP_N) -> bool:
+    rank = _rank_map(day).get(board_id)
+    return rank is not None and rank <= n
 
 
 def _minutes_by_date(minutes: list[MinuteBar]) -> dict[str, list[MinuteBar]]:
@@ -316,32 +385,25 @@ def score_boards(rows: list[dict], series_by_id: dict[str, Series], *, kind: str
     """给板块行写入三列。缺数据写 None，不写 0。"""
     min_universe = MIN_UNIVERSE.get(kind, 24)
     closes_by_id: dict[str, list[tuple[str, float]]] = {}
-    returns_by_id: dict[str, dict[str, float]] = {}
+    persist_returns_by_id: dict[str, dict[str, float]] = {}
     for row in rows:
         row.update(blank_pulse())
         series = series_by_id.get(str(row.get("id") or ""))
         if series is None:
             continue
-        closes = _closes(series)
+        closes = _rank_closes(series)
         closes_by_id[str(row["id"])] = closes
-        returns_by_id[str(row["id"])] = _returns(closes)
+        persist_returns_by_id[str(row["id"])] = _persist_returns(series)
         row["amt_ratio"] = amount_ratio(series)
 
-    window = _window_dates(list(returns_by_id.values()), min_universe)
-    if len(window) < WINDOW:
+    persist_window = persist_window_dates(list(persist_returns_by_id.values()), min_universe)
+    if len(persist_window) < WINDOW:
         return
 
-    day_values: list[dict[str, float]] = []
-    for date in window:
-        day_values.append({
-            board_id: mapping[date]
-            for board_id, mapping in returns_by_id.items()
-            if date in mapping
-        })
-
+    by_id = {str(row.get("id") or ""): row for row in rows}
     ret_values: dict[str, float] = {}
-    first = window[0]
-    last = window[-1]
+    first = persist_window[0]
+    last = persist_window[-1]
     for board_id, closes in closes_by_id.items():
         mapping = dict(closes)
         base = _base_date(closes, first)
@@ -352,13 +414,12 @@ def score_boards(rows: list[dict], series_by_id: dict[str, Series], *, kind: str
         if start <= 0:
             continue
         # 窗口里的 5 个交易日都要有涨幅，否则 5 日涨幅的起点对不齐。
-        if any(date not in returns_by_id.get(board_id, {}) for date in window):
+        if any(date not in persist_returns_by_id.get(board_id, {}) for date in persist_window):
             continue
         ret_values[board_id] = (end / start - 1) * 100
 
     ranks = _rank_map(ret_values)
     total = len(ret_values)
-    by_id = {str(row.get("id") or ""): row for row in rows}
     for board_id, value in ret_values.items():
         row = by_id.get(board_id)
         if row is None:
@@ -367,17 +428,27 @@ def score_boards(rows: list[dict], series_by_id: dict[str, Series], *, kind: str
         row["ret_5_rank"] = ranks.get(board_id)
         row["ret_5_total"] = total
 
+    day_values: list[dict[str, float]] = []
+    latest = persist_window[-1]
+    for date in persist_window:
+        day_values.append({
+            board_id: mapping[date]
+            for board_id, mapping in persist_returns_by_id.items()
+            if date in mapping
+        })
+
     for board_id, row in by_id.items():
-        if board_id not in returns_by_id:
+        if board_id not in persist_returns_by_id:
             continue
         hits = 0
         missing = False
-        for day in day_values:
+        for date, day in zip(persist_window, day_values):
             pct = day.get(board_id)
-            if pct is None or len(day) < min_universe:
+            # 历史日仍要求足够多样本。最近一天盘中可能还没齐，有涨幅就按已有样本排名。
+            if pct is None or (date != latest and len(day) < min_universe):
                 missing = True
                 break
-            if _in_front(pct, list(day.values())):
+            if _in_top_n(board_id, day):
                 hits += 1
         if not missing:
             row["persist_5"] = hits
