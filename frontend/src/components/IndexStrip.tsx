@@ -34,7 +34,7 @@ function Cell({
       {divider && <Divider className="mr-3" />}
       <div className="shrink-0 leading-none" aria-label={aria}>
         <div className="whitespace-nowrap text-[10px] text-muted">{label}</div>
-        <div className="num mt-0.5 whitespace-nowrap text-[13px] font-medium">{children}</div>
+        <div className="num mt-0.5 whitespace-nowrap text-[15px] font-medium">{children}</div>
       </div>
     </div>
   )
