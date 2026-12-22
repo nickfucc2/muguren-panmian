@@ -2244,7 +2244,7 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
                 name = got
         except Exception as exc:
             minute_error = exc
-            # 分钟线拿不到时，较5日成交额留空。已有的旧分钟线可以继续用。
+            # 分钟线拿不到时，5日额比留空。已有的旧分钟线可以继续用。
             if not minutes:
                 minutes = []
 
