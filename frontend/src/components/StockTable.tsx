@@ -37,7 +37,7 @@ const EXTRA_COLUMNS: { key: SortKey; label: string; title?: string }[] = [
 const TURNOVER_NOTE: HeaderNoteLine[] = [
   { text: "解读：今天有多少筹码换了手 —— 换手大，说明当天的分歧在盘中被消化掉了。" },
   { text: "首板换手 5%–15% 而板还能封着 = 有人卖也有人接，健康；", tone: "blue" },
-  { text: "3 板以上换手冲到 25% = 获利盘在跑，别接。", tone: "yellow" },
+  { text: "3 板以上换手冲到 25% = 获利盘在跑，别接。", tone: "blue" },
   { text: "换手大而封单越堆越厚 = 买盘越强；换手大而封单越来越薄 = 明天一笔大单就能砸开。", tone: "blue" },
   { text: "一字板和秒板换手天然低，别跟 T 字板比高低；换手超过 30% 常是分歧巨大，位置越高越危险。", tone: "yellow" },
 ]
