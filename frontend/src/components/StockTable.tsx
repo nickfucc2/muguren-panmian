@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import type { Stock, StockList } from "../types"
 import { amount, num, pct, toneClass, yi } from "../format"
+import { HeaderNote, type HeaderNoteLine } from "./HeaderNote"
 import { ScoreMark } from "./ScoreMark"
 
 type SortKey = "score" | "pct" | "speed" | "turnover" | "volume_ratio" | "amplitude" | "float_mv" | "amount" | "amount_rank" | "code" | "name"
@@ -32,6 +33,26 @@ const EXTRA_COLUMNS: { key: SortKey; label: string; title?: string }[] = [
   { key: "float_mv", label: "流通市值" },
   { key: "amount_rank", label: "成交额序", title: "当前结果里按成交额的名次，不是全市场人气榜。" },
 ]
+
+const TURNOVER_NOTE: HeaderNoteLine[] = [
+  { text: "解读：今天有多少筹码换了手 —— 换手大，说明当天的分歧在盘中被消化掉了。" },
+  { text: "首板换手 5%–15% 而板还能封着 = 有人卖也有人接，健康；", tone: "blue" },
+  { text: "3 板以上换手冲到 25% = 获利盘在跑，别接。别接。", tone: "yellow" },
+  { text: "换手大而封单越堆越厚 = 买盘越强；换手大而封单越来越薄 = 明天一笔大单就能砸开。", tone: "blue" },
+  { text: "一字板和秒板换手天然低，别跟 T 字板比高低；换手超过 30% 常是分歧巨大，位置越高越危险。", tone: "yellow" },
+]
+
+const VOLUME_RATIO_NOTE: HeaderNoteLine[] = [
+  { text: "解读：现在的成交比平时活络多少 —— 看今天有没有新钱进来。" },
+  { text: "量比 1–2 而股价微微抬 = 温和放量、升势健康；同样 1–2 而股价在跌 = 借量出货，别抄。", tone: "blue" },
+  { text: "量比 >2 而涨幅还不到 3% = 刚启动；量比 >2 而已涨 8% 以上 = 最后冲刺，追进去就是接最后一棒。", tone: "blue" },
+  { text: "缩量（<0.8）不等于没人要：一字板封死了没成交，量比天然低；09:45 之前的数不作数。", tone: "yellow" },
+]
+
+const COLUMN_NOTES: Partial<Record<SortKey, HeaderNoteLine[]>> = {
+  turnover: TURNOVER_NOTE,
+  volume_ratio: VOLUME_RATIO_NOTE,
+}
 
 const RENDER_STEP = 120
 
@@ -361,14 +382,25 @@ export function StockTable({
           <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
             <tr>
               <th className="font-normal"> </th>
-              {columns.map((column) => (
-                <th key={column.key} className="font-normal">
-                  <button type="button" title={column.title} className="inline-flex items-center gap-1" onClick={() => toggle(column.key)}>
+              {columns.map((column) => {
+                const note = COLUMN_NOTES[column.key]
+                const button = (
+                  <button
+                    type="button"
+                    title={note ? undefined : column.title}
+                    className="inline-flex items-center gap-1"
+                    onClick={() => toggle(column.key)}
+                  >
                     {column.label}
                     {sort.key === column.key ? (sort.dir === "desc" ? " ↓" : " ↑") : ""}
                   </button>
-                </th>
-              ))}
+                )
+                return (
+                  <th key={column.key} className="font-normal">
+                    {note ? <HeaderNote lines={note}>{button}</HeaderNote> : button}
+                  </th>
+                )
+              })}
               <th className="font-normal" title="只有今日涨停池提供连板和几天几板">连板</th>
               <th
                 className="font-normal"
