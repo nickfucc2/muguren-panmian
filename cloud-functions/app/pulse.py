@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from app.clock import now_sh, session_info
 
 # 申万2021一级名称 → 同花顺申万行业指数代码。名称已和同花顺日线/分钟线返回的指数名核对。
 SW1_CODE_BY_NAME = {
@@ -55,6 +58,10 @@ WINDOW = 5
 MIN_UNIVERSE = {"industry": 24, "concept": 40}
 # 开盘后第一根分钟线允许晚到 09:35。再晚就当作当天分时不完整。
 OPEN_HHMM = "0935"
+CLOSE_HHMM = "1500"
+LUNCH_HHMM = "1130"
+# 连续竞价里分钟线可以晚 2 分钟。再早就不是当前时刻。
+LIVE_SLACK_MINUTES = 2
 
 
 @dataclass(frozen=True)
@@ -81,6 +88,7 @@ class Series:
     quote_date: str = ""
     quote_close: float | None = None
     quote_pct: float | None = None
+    quote_amount: float | None = None
 
 
 def blank_pulse() -> dict:
@@ -161,6 +169,80 @@ def parse_minutes(text: str) -> list[MinuteBar]:
             continue
         found[stamp] = MinuteBar(stamp[:8], stamp[8:], close, amount)
     return [found[key] for key in sorted(found)]
+
+
+def parse_time_minutes(text: str) -> tuple[str, list[MinuteBar]]:
+    """同花顺分时 last.js。日期在 date，分钟点是 时分,现价,成交额,..."""
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        return "", []
+    try:
+        obj = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return "", []
+    inner = None
+    if isinstance(obj, dict):
+        if isinstance(obj.get("data"), str):
+            inner = obj
+        else:
+            for value in obj.values():
+                if isinstance(value, dict) and isinstance(value.get("data"), str):
+                    inner = value
+                    break
+    if not inner:
+        return "", []
+    date = str(inner.get("date") or "")
+    if len(date) != 8 or not date.isdigit():
+        date = ""
+    found: dict[str, MinuteBar] = {}
+    for piece in str(inner.get("data") or "").split(";"):
+        if not piece:
+            continue
+        parts = piece.split(",")
+        if len(parts) < 3 or len(parts[0]) != 4 or not parts[0].isdigit():
+            continue
+        try:
+            close = float(parts[1])
+            amount = float(parts[2])
+        except ValueError:
+            continue
+        if close <= 0 or amount < 0:
+            continue
+        hhmm = parts[0]
+        found[hhmm] = MinuteBar(date, hhmm, close, amount)
+    bars = [found[key] for key in sorted(found)]
+    if not date and bars:
+        date = bars[0].date
+    return date, bars
+
+
+def merge_minute_bars(*groups: list[MinuteBar]) -> list[MinuteBar]:
+    found: dict[str, MinuteBar] = {}
+    for group in groups:
+        for bar in group:
+            found[bar.date + bar.hhmm] = bar
+    return [found[key] for key in sorted(found)]
+
+
+def _today_span(bars: list[MinuteBar]) -> tuple[str, int]:
+    if not bars:
+        return "", 0
+    return max(bar.hhmm for bar in bars), len(bars)
+
+
+def prefer_today_minutes(history: list[MinuteBar], today_bars: list[MinuteBar], trade_date: str) -> list[MinuteBar]:
+    """同一天里留下走到更晚、根数更多的那一段。"""
+    kept = [bar for bar in history if bar.date != trade_date]
+    current = [bar for bar in history if bar.date == trade_date]
+    incoming = [bar for bar in today_bars if bar.date == trade_date]
+    current_last, current_n = _today_span(current)
+    incoming_last, incoming_n = _today_span(incoming)
+    if incoming and (incoming_last > current_last or (incoming_last == current_last and incoming_n >= current_n)):
+        chosen = incoming
+    else:
+        chosen = current
+    return merge_minute_bars(kept, chosen)
 
 
 def merge_daily(*groups: list[DailyBar]) -> list[DailyBar]:
@@ -272,6 +354,30 @@ def parse_realhead_quote(text: str) -> tuple[str, float | None, float | None]:
     return date, close, pct
 
 
+def parse_realhead_amount(text: str) -> float | None:
+    """同花顺 realhead 字段 19 是当日累计成交额。"""
+    start = text.find("(")
+    end = text.rfind(")")
+    if start < 0 or end <= start:
+        return None
+    try:
+        payload = json.loads(text[start + 1 : end])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    items = payload.get("items")
+    if not isinstance(items, dict):
+        return None
+    try:
+        amount = float(items["19"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if amount <= 0:
+        return None
+    return amount
+
+
 def _quote_close(series: Series) -> float | None:
     if series.quote_close is not None and series.quote_close > 0:
         return series.quote_close
@@ -332,48 +438,152 @@ def _sum_until(bars: list[MinuteBar], cutoff: str) -> float | None:
     return total
 
 
-def amount_ratio(series: Series) -> float | None:
+def _shift_hhmm(hhmm: str, delta: int) -> str:
+    total = int(hhmm[:2]) * 60 + int(hhmm[2:]) + delta
+    total = max(0, min(total, 23 * 60 + 59))
+    return f"{total // 60:02d}{total % 60:02d}"
+
+
+def _previous_weekday(date: str) -> str:
+    current = datetime.strptime(date, "%Y%m%d")
+    current -= timedelta(days=1)
+    while current.weekday() >= 5:
+        current -= timedelta(days=1)
+    return current.strftime("%Y%m%d")
+
+
+def session_asof(quote_date: str = "", now: datetime | None = None) -> tuple[str, str, str]:
+    """当前交易日、比较用的截止分钟、交易时段。
+
+    收盘后截止 15:00。周末用最近一个交易日的收盘。
+    工作日即使报价还停在昨天，也按今天算，避免把昨天的比值当成现在。
+    """
+    info = session_info(now)
+    current = now_sh(now)
+    clock_date = current.strftime("%Y%m%d")
+    phase = str(info.get("phase") or "")
+    hhmm = current.strftime("%H%M")
+    if phase == "weekend":
+        trade_date = quote_date if quote_date and quote_date <= clock_date else _previous_weekday(clock_date)
+        return trade_date, CLOSE_HHMM, phase
+    trade_date = clock_date
+    if phase in {"post", "closed"}:
+        cutoff = CLOSE_HHMM
+    elif phase == "lunch":
+        cutoff = LUNCH_HHMM
+    elif phase == "morning":
+        cutoff = min(max(hhmm, "0930"), LUNCH_HHMM)
+    elif phase == "afternoon":
+        cutoff = min(max(hhmm, "1300"), CLOSE_HHMM)
+    else:
+        cutoff = ""
+    return trade_date, cutoff, phase
+
+
+def _effective_cutoff(bars: list[MinuteBar], cutoff: str, phase: str) -> str | None:
+    if not bars or not cutoff:
+        return None
+    stamps = [bar.hhmm for bar in bars]
+    if min(stamps) > OPEN_HHMM:
+        return None
+    last = max(stamps)
+    if last >= cutoff:
+        return cutoff
+    if phase in {"morning", "afternoon"} and last >= _shift_hhmm(cutoff, -LIVE_SLACK_MINUTES):
+        return last
+    return None
+
+
+def _prior_trade_dates(series: Series, trade_date: str) -> list[str]:
+    daily_dates = [bar.date for bar in series.daily if bar.date < trade_date]
+    if len(daily_dates) >= WINDOW:
+        return daily_dates[-WINDOW:]
+    minute_dates = sorted({bar.date for bar in series.minutes if bar.date < trade_date})
+    if len(minute_dates) >= WINDOW:
+        return minute_dates[-WINDOW:]
+    return []
+
+
+def minutes_cover_asof(series: Series, trade_date: str, cutoff: str, phase: str) -> bool:
+    today = [bar for bar in series.minutes if bar.date == trade_date]
+    return _effective_cutoff(today, cutoff, phase) is not None
+
+
+def amount_ratio(
+    series: Series,
+    *,
+    trade_date: str | None = None,
+    cutoff: str | None = None,
+    phase: str | None = None,
+) -> float | None:
     """今日截至当前分钟的成交额 ÷ 前 5 个交易日同一分钟的平均成交额。
 
-    同一分钟对不上，或前 5 日缺一天，返回 None。不用全天均额顶替。
+    必须对应当前交易日和当前时刻。分钟线停在昨天或今天更早的时刻，返回 None。
+    同一分钟对不上，或前 5 日缺一天，也返回 None。不用全天均额顶替。
     收盘后当前分钟是 15:00，累加结果等于全天。
     """
+    if trade_date is None or cutoff is None or phase is None:
+        got_date, got_cutoff, got_phase = session_asof(series.quote_date)
+        trade_date = trade_date or got_date
+        cutoff = cutoff if cutoff is not None else got_cutoff
+        phase = phase or got_phase
     grouped = _minutes_by_date(series.minutes)
-    if not grouped:
+    today = grouped.get(trade_date) or []
+    effective = _effective_cutoff(today, cutoff, phase)
+    if effective is None:
         return None
-    anchor = max(grouped)
-    today = grouped[anchor]
-    cutoff = max(bar.hhmm for bar in today)
-    today_amount = _sum_until(today, cutoff)
+    today_amount = _sum_until(today, effective)
     if today_amount is None:
         return None
-    priors: list[float] = []
-    for date in sorted((day for day in grouped if day < anchor), reverse=True):
-        amount = _sum_until(grouped[date], cutoff)
-        if amount is None:
-            continue
-        priors.append(amount)
-        if len(priors) == WINDOW:
-            break
-    if len(priors) < WINDOW:
+    prior_dates = _prior_trade_dates(series, trade_date)
+    if len(prior_dates) < WINDOW:
         return None
+    priors: list[float] = []
+    for date in prior_dates:
+        amount = _sum_until(grouped.get(date) or [], effective)
+        if amount is None:
+            return None
+        priors.append(amount)
     average = sum(priors) / WINDOW
     if average <= 0:
         return None
     return today_amount / average
 
 
-def close_amount_ratio(series: Series) -> float | None:
-    """收盘后同一时刻就是全天。分钟线缺失时，用日线成交额做同一个比较。
+def _today_full_amount(series: Series, trade_date: str) -> float | None:
+    """今天的全天成交额。
 
+    收盘后 realhead 成交额和走到 15:00 的分钟累加，对过的是同一口径。
+    日线当天这一根有时还是半截，不能压过已经核对过的全天成交额。
+    """
+    if series.quote_date == trade_date and series.quote_amount is not None and series.quote_amount > 0:
+        return series.quote_amount
+    today = [bar for bar in series.minutes if bar.date == trade_date]
+    minute_amount = _sum_until(today, CLOSE_HHMM)
+    if minute_amount is not None:
+        return minute_amount
+    daily_today = [bar.amount for bar in series.daily if bar.date == trade_date and bar.amount > 0]
+    if daily_today:
+        return daily_today[-1]
+    return None
+
+
+def close_amount_ratio(series: Series, *, trade_date: str | None = None) -> float | None:
+    """收盘后同一时刻就是全天。分钟线缺失时，用今天全天成交额和前 5 日日线做同一个比较。
+
+    今天的全天成交额拿不到就返回 None，不用昨天的日线冒充今天。
     盘中不能用这个函数：前几日的日线成交额是全天，不是同一分钟。
     """
-    bars = [bar for bar in series.daily if bar.amount > 0]
-    if len(bars) < WINDOW + 1:
+    if trade_date is None:
+        trade_date, _cutoff, _phase = session_asof(series.quote_date)
+    today = _today_full_amount(series, trade_date)
+    if today is None or today <= 0:
         return None
-    today = bars[-1].amount
-    priors = [bar.amount for bar in bars[-(WINDOW + 1) : -1]]
-    if today <= 0 or len(priors) < WINDOW or any(value <= 0 for value in priors):
+    priors = [bar.amount for bar in series.daily if bar.date < trade_date and bar.amount > 0]
+    if len(priors) < WINDOW:
+        return None
+    priors = priors[-WINDOW:]
+    if any(value <= 0 for value in priors):
         return None
     average = sum(priors) / WINDOW
     if average <= 0:
@@ -381,7 +591,15 @@ def close_amount_ratio(series: Series) -> float | None:
     return today / average
 
 
-def score_boards(rows: list[dict], series_by_id: dict[str, Series], *, kind: str) -> None:
+def score_boards(
+    rows: list[dict],
+    series_by_id: dict[str, Series],
+    *,
+    kind: str,
+    trade_date: str | None = None,
+    cutoff: str | None = None,
+    phase: str | None = None,
+) -> None:
     """给板块行写入三列。缺数据写 None，不写 0。"""
     min_universe = MIN_UNIVERSE.get(kind, 24)
     closes_by_id: dict[str, list[tuple[str, float]]] = {}
@@ -394,7 +612,7 @@ def score_boards(rows: list[dict], series_by_id: dict[str, Series], *, kind: str
         closes = _rank_closes(series)
         closes_by_id[str(row["id"])] = closes
         persist_returns_by_id[str(row["id"])] = _persist_returns(series)
-        row["amt_ratio"] = amount_ratio(series)
+        row["amt_ratio"] = amount_ratio(series, trade_date=trade_date, cutoff=cutoff, phase=phase)
 
     persist_window = persist_window_dates(list(persist_returns_by_id.values()), min_universe)
     if len(persist_window) < WINDOW:
