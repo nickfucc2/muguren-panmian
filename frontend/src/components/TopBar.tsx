@@ -49,7 +49,7 @@ export function TopBar({
   const poll = session?.polls.indices
   return (
     <header className="safe-top sticky top-0 z-30 border-b border-line/80 bg-ink/90 backdrop-blur">
-      <div className="mx-auto flex max-w-[1680px] flex-col gap-1 px-3 py-1 md:relative md:flex-row md:items-center md:gap-x-3">
+      <div className="flex w-full flex-col gap-1 px-3 py-1 md:relative md:flex-row md:items-center md:gap-x-3">
         <div className="flex min-w-0 items-center gap-2">
           <span className="grid h-7 w-7 shrink-0 place-items-center rounded border border-seal text-sm text-paper" aria-hidden="true">
             牧
