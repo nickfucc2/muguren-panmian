@@ -120,7 +120,7 @@ export function BoardTable({
                 <th className="font-normal">领涨</th>
                 <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : PERSIST_TITLE}>5日持续性</th>
                 <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : RET_TITLE}>5日涨幅排名</th>
-                <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : AMT_TITLE}>较5日成交额</th>
+                <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : AMT_TITLE}>5日额比</th>
               </tr>
             </thead>
             <tbody>
