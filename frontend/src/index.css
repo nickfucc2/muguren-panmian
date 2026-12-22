@@ -119,3 +119,37 @@ select {
   outline: 2px solid #d7b15a;
   outline-offset: 2px;
 }
+
+.header-note {
+  position: fixed;
+  z-index: 80;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(42rem, calc(100vw - 16px));
+  padding: 10px 12px;
+  border: 1px solid #343d2e;
+  border-radius: 8px;
+  background: #141814;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  color: #e7eee0;
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+  white-space: normal;
+}
+
+.header-note p {
+  margin: 0;
+}
+
+.header-note p + p {
+  margin-top: 0.35em;
+}
+
+.header-note-blue {
+  color: #6eb6ff;
+}
+
+.header-note-yellow {
+  color: #f0d060;
+}
