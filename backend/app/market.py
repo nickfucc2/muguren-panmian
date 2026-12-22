@@ -103,10 +103,17 @@ from app.pulse import (
     blank_pulse,
     line_name,
     merge_daily,
+    minutes_cover_asof,
     parse_daily,
     parse_minutes,
+    parse_realhead_amount,
     parse_realhead_quote,
+    parse_realhead_session_date,
+    parse_time_minutes,
+    prefer_today_minutes,
     score_boards,
+    series_asof,
+    session_asof,
 )
 from app.rhythm import close_statuses, is_new_high, march_status, rhythm_action, wider_anchor
 from app.score import AdaptInput, compute_adapt
@@ -1997,6 +2004,7 @@ def _series_from_disk(payload: dict) -> Series | None:
 
     quote_close = payload.get("quote_close")
     quote_pct = payload.get("quote_pct")
+    quote_amount = payload.get("quote_amount")
     try:
         quote_close = None if quote_close is None else float(quote_close)
     except (TypeError, ValueError):
@@ -2005,6 +2013,12 @@ def _series_from_disk(payload: dict) -> Series | None:
         quote_pct = None if quote_pct is None else float(quote_pct)
     except (TypeError, ValueError):
         quote_pct = None
+    try:
+        quote_amount = None if quote_amount is None else float(quote_amount)
+    except (TypeError, ValueError):
+        quote_amount = None
+    if quote_amount is not None and quote_amount <= 0:
+        quote_amount = None
     return Series(
         code=str(payload.get("code") or ""),
         name=str(payload.get("name") or ""),
@@ -2013,6 +2027,8 @@ def _series_from_disk(payload: dict) -> Series | None:
         quote_date=str(payload.get("quote_date") or ""),
         quote_close=quote_close,
         quote_pct=quote_pct,
+        quote_amount=quote_amount,
+        session_date=str(payload.get("session_date") or ""),
     )
 
 
@@ -2046,6 +2062,8 @@ def _write_pulse_disk(key: str, record: dict) -> None:
         "quote_date": series.quote_date,
         "quote_close": series.quote_close,
         "quote_pct": series.quote_pct,
+        "quote_amount": series.quote_amount,
+        "session_date": series.session_date,
         "daily": [[bar.date, bar.close, bar.amount] for bar in series.daily],
         "minutes": [[bar.date + bar.hhmm, bar.close, bar.amount] for bar in series.minutes],
     }
@@ -2080,6 +2098,10 @@ def _pulse_stale(hub: Hub, specs: list[dict], info: dict) -> bool:
         record = hub.pulse_series.get(spec["key"])
         if record is None:
             return True
+        series = record["series"]
+        trade_date, cutoff, phase = series_asof(series)
+        if cutoff and not minutes_cover_asof(series, trade_date, cutoff, phase):
+            return True
         if now - float(record["minute_at"]) >= minute_ttl or now - float(record["daily_at"]) >= daily_ttl:
             return True
         if now - float(record.get("quote_at") or 0) >= quote_ttl:
@@ -2099,19 +2121,7 @@ def _apply_pulse(kind: str, items: list[dict], specs: list[dict], hub: Hub) -> N
         if record is not None:
             series_by_id[spec["row_id"]] = record["series"]
     score_boards(items, series_by_id, kind=kind)
-    # 收盘后 15:00 的累计成交额就是全天。分钟线缺失时，日线成交额可以做同一个比较。
-    # 盘中不用日线全天均额，缺分钟线就留空。
-    if session_info().get("phase") in {"post", "closed", "weekend", "pre"}:
-        from app.pulse import close_amount_ratio
-
-        for spec in specs:
-            record = hub.pulse_series.get(spec["key"])
-            if record is None:
-                continue
-            row = next((item for item in items if str(item.get("id") or "") == spec["row_id"]), None)
-            if row is None or row.get("amt_ratio") is not None:
-                continue
-            row["amt_ratio"] = close_amount_ratio(record["series"])
+    # score_boards 在截止 15:00 时已经按收盘口径补过。盘中不用全天均额。
 
 
 def _attach_board_pulse(hub: Hub, data: dict, kind: str, parent: str | None) -> None:
@@ -2189,6 +2199,43 @@ async def _ths_line(hub: Hub, market: str, code: str, period: str, tail: str) ->
     raise last or UpstreamError("同花顺", "指数线没有返回")
 
 
+def _time_has_bars(text: str) -> bool:
+    if "quotebridge" not in text or "{" not in text:
+        return False
+    date, bars = parse_time_minutes(text)
+    return bool(date and bars)
+
+
+async def _ths_time(hub: Hub, market: str, code: str, min_hhmm: str = "") -> str:
+    url = f"https://d.10jqka.com.cn/v6/time/{market}_{code}/last.js"
+    last: Exception | None = None
+    best = ""
+    best_hhmm = ""
+    for attempt in range(6):
+        try:
+            text = await _request(hub, url, None, 12, "同花顺")
+        except UpstreamError as exc:
+            last = exc
+            await asyncio.sleep(0.4 * (attempt + 1))
+            continue
+        # 分时也会偶发空包或半截。空结果不能当成今天没有成交。
+        if _time_has_bars(text):
+            _date, bars = parse_time_minutes(text)
+            last_hhmm = bars[-1].hhmm if bars else ""
+            if last_hhmm >= best_hhmm:
+                best = text
+                best_hhmm = last_hhmm
+            if not min_hhmm or last_hhmm >= min_hhmm:
+                return text
+            last = UpstreamError("同花顺", "分时还没走到当前时刻")
+        else:
+            last = UpstreamError("同花顺", "分时没有返回")
+        await asyncio.sleep(0.4 * (attempt + 1))
+    if best:
+        return best
+    raise last or UpstreamError("同花顺", "分时没有返回")
+
+
 async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_ttl: float, daily_ttl: float, quote_ttl: float) -> dict:
     now = time.time()
     daily = record["series"].daily if record else []
@@ -2199,17 +2246,26 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
     quote_date = record["series"].quote_date if record else ""
     quote_close = record["series"].quote_close if record else None
     quote_pct = record["series"].quote_pct if record else None
+    quote_amount = record["series"].quote_amount if record else None
+    session_date = record["series"].session_date if record else ""
     name = record["series"].name if record else ""
+    last_daily = daily[-1].date if daily else ""
+    trade_date, cutoff, phase = session_asof(quote_date, session_date=session_date, last_daily_date=last_daily)
 
     daily_error: Exception | None = None
     if not daily or now - daily_at >= daily_ttl:
         try:
             year = int(session_info()["now"][:4])
-            text = await _ths_line(hub, spec["market"], spec["code"], DAILY_PERIOD, str(year))
-            got = line_name(text)
-            if got and spec["name"] and got != spec["name"]:
-                raise UpstreamError("同花顺", f"{spec['code']} 指数名对不上")
-            fetched = parse_daily(text)
+            fetched = []
+            got = ""
+            try:
+                text = await _ths_line(hub, spec["market"], spec["code"], DAILY_PERIOD, str(year))
+                got = line_name(text)
+                if got and spec["name"] and got != spec["name"]:
+                    raise UpstreamError("同花顺", f"{spec['code']} 指数名对不上")
+                fetched = parse_daily(text)
+            except Exception:
+                text = ""
             if len(fetched) < 8:
                 try:
                     prev = await _ths_line(hub, spec["market"], spec["code"], DAILY_PERIOD, str(year - 1))
@@ -2217,6 +2273,13 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
                     prev = ""
                 if prev:
                     fetched = merge_daily(parse_daily(prev), fetched)
+            # 年线偶发 404 或空包时，last.js 在上游正常时仍可用。
+            if len(fetched) < 6:
+                text = await _ths_line(hub, spec["market"], spec["code"], DAILY_PERIOD, "last")
+                got = line_name(text) or got
+                if got and spec["name"] and got != spec["name"]:
+                    raise UpstreamError("同花顺", f"{spec['code']} 指数名对不上")
+                fetched = merge_daily(fetched, parse_daily(text))
             if len(fetched) < 6:
                 raise UpstreamError("同花顺", f"{spec['code']} 日线不够")
             daily = fetched
@@ -2229,7 +2292,19 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
                 daily = []
 
     minute_error: Exception | None = None
-    if not minutes or now - minute_at >= minute_ttl:
+    cached_minutes = list(minutes)
+    need_minutes = (
+        not minutes
+        or now - minute_at >= minute_ttl
+        or (cutoff and not minutes_cover_asof(
+            Series(spec["code"], name or spec["name"], daily, minutes, quote_date, quote_close, quote_pct, quote_amount, session_date),
+            trade_date,
+            cutoff,
+            phase,
+        ))
+    )
+    if need_minutes:
+        fetched_minutes = []
         try:
             text = await _ths_line(hub, spec["market"], spec["code"], MINUTE_PERIOD, MINUTE_TAIL)
             got = line_name(text)
@@ -2238,17 +2313,55 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
             fetched_minutes = parse_minutes(text)
             if len(fetched_minutes) < 240:
                 raise UpstreamError("同花顺", f"{spec['code']} 分钟线不够")
-            minutes = fetched_minutes
-            minute_at = now
             if got:
                 name = got
         except Exception as exc:
             minute_error = exc
-            # 分钟线拿不到时，5日额比留空。已有的旧分钟线可以继续用。
-            if not minutes:
-                minutes = []
+            fetched_minutes = []
+        today_bars = []
+        try:
+            need_hhmm = cutoff
+            if phase in {"morning", "afternoon"} and cutoff:
+                hour = int(cutoff[:2])
+                minute = int(cutoff[2:]) - 2
+                if minute < 0:
+                    hour -= 1
+                    minute += 60
+                need_hhmm = f"{hour:02d}{minute:02d}"
+            time_text = await _ths_time(hub, spec["market"], spec["code"], need_hhmm)
+            time_date, today_bars = parse_time_minutes(time_text)
+            if time_date and time_date >= session_date:
+                session_date = time_date
+                last_daily = daily[-1].date if daily else ""
+                trade_date, cutoff, phase = session_asof(quote_date, session_date=session_date, last_daily_date=last_daily)
+        except Exception as exc:
+            if minute_error is None:
+                minute_error = exc
+        merge_date = trade_date
+        if today_bars and today_bars[0].date:
+            merge_date = today_bars[0].date
+        base_minutes = fetched_minutes or cached_minutes
+        merged = prefer_today_minutes(base_minutes, today_bars, merge_date)
+        # 一次空响应不丢掉已经对齐当前时刻的分钟线。
+        if cached_minutes:
+            cached_series = Series(spec["code"], name or spec["name"], daily, cached_minutes, quote_date, quote_close, quote_pct, quote_amount, session_date)
+            merged_series = Series(spec["code"], name or spec["name"], daily, merged, quote_date, quote_close, quote_pct, quote_amount, session_date)
+            if cutoff and minutes_cover_asof(cached_series, trade_date, cutoff, phase) and not minutes_cover_asof(merged_series, trade_date, cutoff, phase):
+                merged = cached_minutes
+        if merged:
+            minutes = merged
+        elif not cached_minutes:
+            minutes = []
+        cover_series = Series(spec["code"], name or spec["name"], daily, minutes, quote_date, quote_close, quote_pct, quote_amount, session_date)
+        if cutoff and minutes_cover_asof(cover_series, trade_date, cutoff, phase):
+            minute_at = now
+        elif minutes:
+            # 有历史但还没走到当前时刻，下一轮继续补，不把这次当成已经新鲜。
+            minute_at = 0.0
+        else:
+            minute_at = 0.0
 
-    if not quote_date or now - quote_at >= quote_ttl:
+    if not quote_date or now - quote_at >= quote_ttl or quote_amount is None:
         quote_error: Exception | None = None
         attempts = 2 if quote_date else 5
         for attempt in range(attempts):
@@ -2261,10 +2374,16 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
                     "同花顺",
                 )
                 got_date, got_close, got_pct = parse_realhead_quote(text)
+                got_amount = parse_realhead_amount(text)
+                got_session = parse_realhead_session_date(text)
                 if got_date and (got_pct is not None or got_close is not None):
                     quote_date = got_date
                     quote_close = got_close
                     quote_pct = got_pct
+                    if got_amount is not None:
+                        quote_amount = got_amount
+                    if got_session and got_session >= session_date:
+                        session_date = got_session
                     quote_at = now
                     quote_error = None
                     break
@@ -2287,11 +2406,14 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
         quote_date=quote_date,
         quote_close=quote_close,
         quote_pct=quote_pct,
+        quote_amount=quote_amount,
+        session_date=session_date,
     )
     # 缺的那一段把时间戳留在过去，下一轮还会再取。
     if len(daily) < 6:
         daily_at = 0.0
-    if len(minutes) < 240:
+    trade_date, cutoff, phase = series_asof(series)
+    if len(minutes) < 240 or (cutoff and not minutes_cover_asof(series, trade_date, cutoff, phase)):
         minute_at = 0.0
     if not quote_date:
         quote_at = 0.0
@@ -2314,11 +2436,14 @@ async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
                     hub.pulse_series[key] = disk
                     record = disk
             now = time.time()
+            series_now = record["series"] if record is not None else None
+            trade_date, cutoff, phase = series_asof(series_now) if series_now else session_asof()
             fresh = (
                 record is not None
                 and now - float(record["daily_at"]) < daily_ttl
                 and now - float(record["minute_at"]) < minute_ttl
                 and now - float(record.get("quote_at") or 0) < quote_ttl
+                and (not cutoff or minutes_cover_asof(series_now, trade_date, cutoff, phase))
             )
             if fresh:
                 hub.pulse_miss.pop(key, None)
@@ -2332,7 +2457,12 @@ async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
             hub.pulse_series[key] = updated
             # 日线或分钟线仍缺时，不算完成，后面再补。
             series = updated["series"]
-            if len(series.daily) < 6 or len(series.minutes) < 240:
+            trade_date, cutoff, phase = series_asof(series)
+            if (
+                len(series.daily) < 6
+                or len(series.minutes) < 240
+                or (cutoff and not minutes_cover_asof(series, trade_date, cutoff, phase))
+            ):
                 hub.pulse_miss[key] = time.monotonic()
             else:
                 hub.pulse_miss.pop(key, None)
@@ -2346,6 +2476,13 @@ async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
             if spec["key"] not in hub.pulse_series
             or len(hub.pulse_series[spec["key"]]["series"].daily) < 6
             or len(hub.pulse_series[spec["key"]]["series"].minutes) < 240
+            or (
+                series_asof(hub.pulse_series[spec["key"]]["series"])[1]
+                and not minutes_cover_asof(
+                    hub.pulse_series[spec["key"]]["series"],
+                    *series_asof(hub.pulse_series[spec["key"]]["series"]),
+                )
+            )
         ]
         if not pending or attempt == 2:
             break

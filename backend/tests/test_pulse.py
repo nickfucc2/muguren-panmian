@@ -6,9 +6,15 @@ from app.pulse import (
     close_amount_ratio,
     parse_daily,
     parse_minutes,
+    parse_realhead_amount,
     parse_realhead_quote,
+    parse_realhead_session_date,
+    parse_time_minutes,
     persist_window_dates,
+    prefer_today_minutes,
     score_boards,
+    series_asof,
+    session_asof,
     _persist_returns,
 )
 
@@ -72,11 +78,15 @@ def test_amount_ratio_uses_same_clock_not_full_day():
         _minute("20261221", "1000", 20.0),
         _minute("20261221", "1030", 500.0),
     ])
-    series = _series("801010", [("20261218", 10), ("20261221", 10)], minutes)
+    series = _series(
+        "801010",
+        [("20261214", 10), ("20261215", 10), ("20261216", 10), ("20261217", 10), ("20261218", 10), ("20261221", 10)],
+        minutes,
+    )
     # 今天最新分钟是 10:30，累加 20+20+500=540。
     # 前 5 日同一时刻累加 10+10+100=120。全天是 220，不能拿来比。
-    assert amount_ratio(series) == 540 / 120
-    assert amount_ratio(series) != 540 / 220
+    assert amount_ratio(series, trade_date="20261221", cutoff="1030", phase="morning") == 540 / 120
+    assert amount_ratio(series, trade_date="20261221", cutoff="1030", phase="morning") != 540 / 220
 
 
 def test_amount_ratio_after_close_equals_full_day():
@@ -84,9 +94,13 @@ def test_amount_ratio_after_close_equals_full_day():
     for date in ("20261214", "20261215", "20261216", "20261217", "20261218"):
         minutes.extend(_clock_day(date, 10.0, 100.0))
     minutes.extend(_clock_day("20261221", 20.0, 100.0))
-    series = _series("801010", [("20261221", 10)], minutes)
+    series = _series(
+        "801010",
+        [("20261214", 10), ("20261215", 10), ("20261216", 10), ("20261217", 10), ("20261218", 10), ("20261221", 10)],
+        minutes,
+    )
     # 收盘后同一时刻是 15:00。今天全天 20+20+100+100=240，前 5 日全天各 220。
-    assert amount_ratio(series) == 240 / 220
+    assert amount_ratio(series, trade_date="20261221", cutoff="1500", phase="closed") == 240 / 220
 
 
 def test_amount_ratio_missing_same_clock_is_none_not_zero():
@@ -94,8 +108,12 @@ def test_amount_ratio_missing_same_clock_is_none_not_zero():
     for date in ("20261215", "20261216", "20261217", "20261218"):
         minutes.extend(_clock_day(date, 10.0, 10.0))
     # 缺第 5 个交易日，不能改用已有几天的全天均额。
-    series = _series("801010", [("20261221", 10)], minutes)
-    assert amount_ratio(series) is None
+    series = _series(
+        "801010",
+        [("20261214", 10), ("20261215", 10), ("20261216", 10), ("20261217", 10), ("20261218", 10), ("20261221", 10)],
+        minutes,
+    )
+    assert amount_ratio(series, trade_date="20261221", cutoff="1500", phase="closed") is None
 
     broken = []
     for date in ("20261214", "20261215", "20261216", "20261217", "20261218"):
@@ -105,7 +123,37 @@ def test_amount_ratio_missing_same_clock_is_none_not_zero():
             _minute(date, "1500", 10.0),
         ])
     broken.extend(_clock_day("20261221", 10.0, 10.0))
-    assert amount_ratio(_series("801010", [("20261221", 10)], broken)) is None
+    assert amount_ratio(
+        _series(
+            "801010",
+            [("20261214", 10), ("20261215", 10), ("20261216", 10), ("20261217", 10), ("20261218", 10), ("20261221", 10)],
+            broken,
+        ),
+        trade_date="20261221",
+        cutoff="1500",
+        phase="closed",
+    ) is None
+
+
+def test_amount_ratio_rejects_yesterday_and_earlier_clock():
+    minutes = []
+    closes = []
+    for date in ("20261214", "20261215", "20261216", "20261217", "20261218", "20261221"):
+        minutes.extend(_clock_day(date, 10.0, 100.0))
+        closes.append((date, 10.0))
+    series = _series("801010", closes, minutes)
+    # 分钟线停在昨天收盘，不能当成今天的 5 日额比。
+    assert amount_ratio(series, trade_date="20261222", cutoff="1500", phase="closed") is None
+    today_partial = list(minutes)
+    today_partial.extend([
+        _minute("20261222", "0930", 20.0),
+        _minute("20261222", "1000", 20.0),
+    ])
+    partial = _series("801010", closes + [("20261222", 10.0)], today_partial)
+    # 收盘后今天只走到 10:00，不能把 10:00 的比值显示成收盘值。
+    assert amount_ratio(partial, trade_date="20261222", cutoff="1500", phase="closed") is None
+    # 盘中截止 10:30 时，今天只到 10:00，同样留空。
+    assert amount_ratio(partial, trade_date="20261222", cutoff="1030", phase="morning") is None
 
 
 def _closes_for(step: float, last: float) -> list[tuple[str, float]]:
@@ -264,6 +312,24 @@ def test_parse_realhead_quote_reads_price_pct_and_date():
     assert date == "20261222"
     assert close == 4392.5
     assert pct == 1.0
+    assert parse_realhead_amount(
+        'quotebridge_v6_realhead_120_801010_last({"items":{"10":"2506.657","19":"18653155000.000","time":"2026-12-22 17:55:35 北京时间"}})'
+    ) == 18653155000.0
+
+
+def test_parse_time_minutes_reads_today_amount():
+    text = (
+        'quotebridge_v6_time_120_801120_last({"120_801120":{"name":"食品饮料","date":"20261222",'
+        '"data":"0930,15314.490,287556530,14.522,19801203;1500,15566.690,519772000,19.987,21565200"}})'
+    )
+    date, bars = parse_time_minutes(text)
+    assert date == "20261222"
+    assert bars[0].hhmm == "0930"
+    assert bars[0].amount == 287556530
+    assert bars[-1].hhmm == "1500"
+    history = [_minute("20261221", "1500", 10.0), _minute("20261222", "0930", 1.0)]
+    merged = prefer_today_minutes(history, bars, "20261222")
+    assert [bar.hhmm for bar in merged if bar.date == "20261222"] == ["0930", "1500"]
 
 
 def test_close_amount_ratio_uses_daily_full_day_amounts():
@@ -280,8 +346,130 @@ def test_close_amount_ratio_uses_daily_full_day_amounts():
         ],
         minutes=[],
     )
-    assert close_amount_ratio(series) == 1.5
-    assert amount_ratio(series) is None
+    assert close_amount_ratio(series, trade_date="20261221") == 1.5
+    assert amount_ratio(series, trade_date="20261221", cutoff="1500", phase="closed") is None
+    # 日线还停在昨天时，不能把昨天的全天比值当成今天。
+    assert close_amount_ratio(series, trade_date="20261222") is None
+    series.quote_date = "20261222"
+    series.quote_amount = 180
+    # 前 5 日是 12-15 到 12-21，均值 110。
+    assert close_amount_ratio(series, trade_date="20261222") == 180 / 110
+    # 日线当天还是半截时，用已经核对过的当日成交额，不用这根半截日线。
+    series.daily.append(DailyBar("20261222", 10, 20))
+    assert close_amount_ratio(series, trade_date="20261222") == 180 / 110
+
+
+def test_session_asof_after_close_uses_1500():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    trade_date, cutoff, phase = session_asof(
+        now=datetime(2026, 12, 22, 17, 35, tzinfo=ZoneInfo("Asia/Shanghai")),
+        session_date="20261222",
+    )
+    assert trade_date == "20261222"
+    assert cutoff == "1500"
+    assert phase == "closed"
+
+
+def _completed_series(*, partial_last_day: bool = False) -> Series:
+    daily = [
+        DailyBar("20261214", 10, 100),
+        DailyBar("20261215", 10, 100),
+        DailyBar("20261216", 10, 100),
+        DailyBar("20261217", 10, 100),
+        DailyBar("20261218", 10, 100),
+        DailyBar("20261221", 10, 150),
+    ]
+    minutes = []
+    for date in ("20261214", "20261215", "20261216", "20261217", "20261218"):
+        minutes.extend(_clock_day(date, 10.0, 100.0))
+    if partial_last_day:
+        minutes.extend([
+            _minute("20261221", "0930", 20.0),
+            _minute("20261221", "1000", 20.0),
+            _minute("20261221", "1030", 500.0),
+        ])
+    else:
+        minutes.extend(_clock_day("20261221", 20.0, 100.0))
+    return Series("801010", "农林牧渔", daily, minutes, session_date="20261221")
+
+
+def _shanghai(stamp: str):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    return datetime.fromisoformat(stamp).replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+def _ratio_at(series: Series, stamp: str) -> float | None:
+    trade_date, cutoff, phase = series_asof(series, _shanghai(stamp))
+    value = amount_ratio(series, trade_date=trade_date, cutoff=cutoff, phase=phase)
+    if value is None and cutoff == "1500":
+        value = close_amount_ratio(series, trade_date=trade_date)
+    return value
+
+
+def test_pre_and_auction_show_last_completed_close_ratio():
+    series = _completed_series()
+    # 12-21 全天 240，前 5 日全天各 220。
+    assert _ratio_at(series, "2026-12-22T08:00:00") == 240 / 220
+    assert _ratio_at(series, "2026-12-22T09:20:00") == 240 / 220
+    assert series_asof(series, _shanghai("2026-12-22T08:00:00")) == ("20261221", "1500", "pre")
+    assert series_asof(series, _shanghai("2026-12-22T09:20:00")) == ("20261221", "1500", "auction")
+
+
+def test_pre_market_does_not_use_partial_minutes_as_close():
+    series = _completed_series(partial_last_day=True)
+    # 半截分钟线截至 10:30 的比值是 540/120，不能当成 12-21 的收盘值。
+    assert amount_ratio(series, trade_date="20261221", cutoff="1030", phase="morning") == 540 / 120
+    assert _ratio_at(series, "2026-12-22T08:00:00") == 150 / 100
+    assert _ratio_at(series, "2026-12-22T08:00:00") != 540 / 120
+
+
+def test_after_open_still_uses_same_clock():
+    series = _completed_series()
+    series.session_date = "20261222"
+    series.minutes.extend([
+        _minute("20261222", "0930", 20.0),
+        _minute("20261222", "1000", 20.0),
+        _minute("20261222", "1030", 500.0),
+    ])
+    series.daily.append(DailyBar("20261222", 10, 180))
+    # 开盘后 10:30 仍按同一时刻。前 5 日是 15 到 21，其中 21 日截至 10:30 是 140。
+    assert _ratio_at(series, "2026-12-22T10:30:00") == 540 / 124
+    assert _ratio_at(series, "2026-12-22T10:30:00") != 180 / 110
+
+
+def test_weekday_holiday_uses_last_completed_close_ratio():
+    series = _completed_series()
+    series.session_date = "20261221"
+    series.quote_date = "20261223"
+    # 2026-10-01 不是这次样本日期。用 2026-12-23 10:00 模拟工作日休市：墙上时钟是当天，行情日仍是 12-21。
+    assert series_asof(series, _shanghai("2026-12-23T10:00:00")) == ("20261221", "1500", "morning")
+    assert _ratio_at(series, "2026-12-23T10:00:00") == 240 / 220
+    assert _ratio_at(series, "2026-12-23T16:00:00") == 240 / 220
+    holiday_partial = _completed_series(partial_last_day=True)
+    holiday_partial.session_date = "20261221"
+    holiday_partial.quote_date = "20261223"
+    assert _ratio_at(holiday_partial, "2026-12-23T10:00:00") == 150 / 100
+
+
+def test_stale_session_date_does_not_keep_yesterday_after_open():
+    series = _completed_series()
+    series.session_date = "20261221"
+    series.quote_date = "20261221"
+    # 开盘后还没刷新到今天的行情日时，不能继续把昨天收盘值当成当前值。
+    assert series_asof(series, _shanghai("2026-12-22T10:30:00")) == ("20261222", "1030", "morning")
+    assert _ratio_at(series, "2026-12-22T10:30:00") is None
+
+
+def test_parse_realhead_session_date_reads_update_time():
+    text = (
+        'quotebridge_v6_realhead_120_801010_last({"items":{"10":"2506.657",'
+        '"time":"2026-12-22 18:28:32 北京时间","updateTime":"2026-12-22 15:00"}})'
+    )
+    assert parse_realhead_session_date(text) == "20261222"
 
 
 def test_missing_history_stays_blank_not_zero():
