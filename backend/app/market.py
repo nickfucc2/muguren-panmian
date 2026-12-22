@@ -108,9 +108,11 @@ from app.pulse import (
     parse_minutes,
     parse_realhead_amount,
     parse_realhead_quote,
+    parse_realhead_session_date,
     parse_time_minutes,
     prefer_today_minutes,
     score_boards,
+    series_asof,
     session_asof,
 )
 from app.rhythm import close_statuses, is_new_high, march_status, rhythm_action, wider_anchor
@@ -2026,6 +2028,7 @@ def _series_from_disk(payload: dict) -> Series | None:
         quote_close=quote_close,
         quote_pct=quote_pct,
         quote_amount=quote_amount,
+        session_date=str(payload.get("session_date") or ""),
     )
 
 
@@ -2060,6 +2063,7 @@ def _write_pulse_disk(key: str, record: dict) -> None:
         "quote_close": series.quote_close,
         "quote_pct": series.quote_pct,
         "quote_amount": series.quote_amount,
+        "session_date": series.session_date,
         "daily": [[bar.date, bar.close, bar.amount] for bar in series.daily],
         "minutes": [[bar.date + bar.hhmm, bar.close, bar.amount] for bar in series.minutes],
     }
@@ -2095,7 +2099,7 @@ def _pulse_stale(hub: Hub, specs: list[dict], info: dict) -> bool:
         if record is None:
             return True
         series = record["series"]
-        trade_date, cutoff, phase = session_asof(series.quote_date)
+        trade_date, cutoff, phase = series_asof(series)
         if cutoff and not minutes_cover_asof(series, trade_date, cutoff, phase):
             return True
         if now - float(record["minute_at"]) >= minute_ttl or now - float(record["daily_at"]) >= daily_ttl:
@@ -2116,23 +2120,8 @@ def _apply_pulse(kind: str, items: list[dict], specs: list[dict], hub: Hub) -> N
         record = hub.pulse_series.get(spec["key"])
         if record is not None:
             series_by_id[spec["row_id"]] = record["series"]
-    trade_date, cutoff, phase = session_asof()
-    score_boards(items, series_by_id, kind=kind, trade_date=trade_date, cutoff=cutoff, phase=phase)
-    # 收盘后 15:00 的累计成交额就是全天。分钟线对不上当前交易日或 15:00 时，改用今天全天成交额。
-    # 盘中不用日线全天均额，缺同一时刻分钟线就留空。
-    if phase in {"post", "closed", "weekend"}:
-        from app.pulse import close_amount_ratio
-
-        for spec in specs:
-            record = hub.pulse_series.get(spec["key"])
-            if record is None:
-                continue
-            row = next((item for item in items if str(item.get("id") or "") == spec["row_id"]), None)
-            if row is None or row.get("amt_ratio") is not None:
-                continue
-            series = record["series"]
-            series_date, _series_cutoff, _series_phase = session_asof(series.quote_date)
-            row["amt_ratio"] = close_amount_ratio(series, trade_date=series_date)
+    score_boards(items, series_by_id, kind=kind)
+    # score_boards 在截止 15:00 时已经按收盘口径补过。盘中不用全天均额。
 
 
 def _attach_board_pulse(hub: Hub, data: dict, kind: str, parent: str | None) -> None:
@@ -2258,8 +2247,10 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
     quote_close = record["series"].quote_close if record else None
     quote_pct = record["series"].quote_pct if record else None
     quote_amount = record["series"].quote_amount if record else None
+    session_date = record["series"].session_date if record else ""
     name = record["series"].name if record else ""
-    trade_date, cutoff, phase = session_asof(quote_date)
+    last_daily = daily[-1].date if daily else ""
+    trade_date, cutoff, phase = session_asof(quote_date, session_date=session_date, last_daily_date=last_daily)
 
     daily_error: Exception | None = None
     if not daily or now - daily_at >= daily_ttl:
@@ -2306,7 +2297,7 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
         not minutes
         or now - minute_at >= minute_ttl
         or (cutoff and not minutes_cover_asof(
-            Series(spec["code"], name or spec["name"], daily, minutes, quote_date, quote_close, quote_pct, quote_amount),
+            Series(spec["code"], name or spec["name"], daily, minutes, quote_date, quote_close, quote_pct, quote_amount, session_date),
             trade_date,
             cutoff,
             phase,
@@ -2338,7 +2329,11 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
                     minute += 60
                 need_hhmm = f"{hour:02d}{minute:02d}"
             time_text = await _ths_time(hub, spec["market"], spec["code"], need_hhmm)
-            _time_date, today_bars = parse_time_minutes(time_text)
+            time_date, today_bars = parse_time_minutes(time_text)
+            if time_date and time_date >= session_date:
+                session_date = time_date
+                last_daily = daily[-1].date if daily else ""
+                trade_date, cutoff, phase = session_asof(quote_date, session_date=session_date, last_daily_date=last_daily)
         except Exception as exc:
             if minute_error is None:
                 minute_error = exc
@@ -2349,15 +2344,15 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
         merged = prefer_today_minutes(base_minutes, today_bars, merge_date)
         # 一次空响应不丢掉已经对齐当前时刻的分钟线。
         if cached_minutes:
-            cached_series = Series(spec["code"], name or spec["name"], daily, cached_minutes, quote_date, quote_close, quote_pct, quote_amount)
-            merged_series = Series(spec["code"], name or spec["name"], daily, merged, quote_date, quote_close, quote_pct, quote_amount)
+            cached_series = Series(spec["code"], name or spec["name"], daily, cached_minutes, quote_date, quote_close, quote_pct, quote_amount, session_date)
+            merged_series = Series(spec["code"], name or spec["name"], daily, merged, quote_date, quote_close, quote_pct, quote_amount, session_date)
             if cutoff and minutes_cover_asof(cached_series, trade_date, cutoff, phase) and not minutes_cover_asof(merged_series, trade_date, cutoff, phase):
                 merged = cached_minutes
         if merged:
             minutes = merged
         elif not cached_minutes:
             minutes = []
-        cover_series = Series(spec["code"], name or spec["name"], daily, minutes, quote_date, quote_close, quote_pct, quote_amount)
+        cover_series = Series(spec["code"], name or spec["name"], daily, minutes, quote_date, quote_close, quote_pct, quote_amount, session_date)
         if cutoff and minutes_cover_asof(cover_series, trade_date, cutoff, phase):
             minute_at = now
         elif minutes:
@@ -2380,12 +2375,15 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
                 )
                 got_date, got_close, got_pct = parse_realhead_quote(text)
                 got_amount = parse_realhead_amount(text)
+                got_session = parse_realhead_session_date(text)
                 if got_date and (got_pct is not None or got_close is not None):
                     quote_date = got_date
                     quote_close = got_close
                     quote_pct = got_pct
                     if got_amount is not None:
                         quote_amount = got_amount
+                    if got_session and got_session >= session_date:
+                        session_date = got_session
                     quote_at = now
                     quote_error = None
                     break
@@ -2409,11 +2407,12 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
         quote_close=quote_close,
         quote_pct=quote_pct,
         quote_amount=quote_amount,
+        session_date=session_date,
     )
     # 缺的那一段把时间戳留在过去，下一轮还会再取。
     if len(daily) < 6:
         daily_at = 0.0
-    trade_date, cutoff, phase = session_asof(quote_date)
+    trade_date, cutoff, phase = series_asof(series)
     if len(minutes) < 240 or (cutoff and not minutes_cover_asof(series, trade_date, cutoff, phase)):
         minute_at = 0.0
     if not quote_date:
@@ -2438,7 +2437,7 @@ async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
                     record = disk
             now = time.time()
             series_now = record["series"] if record is not None else None
-            trade_date, cutoff, phase = session_asof(series_now.quote_date if series_now else "")
+            trade_date, cutoff, phase = series_asof(series_now) if series_now else session_asof()
             fresh = (
                 record is not None
                 and now - float(record["daily_at"]) < daily_ttl
@@ -2458,7 +2457,7 @@ async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
             hub.pulse_series[key] = updated
             # 日线或分钟线仍缺时，不算完成，后面再补。
             series = updated["series"]
-            trade_date, cutoff, phase = session_asof(series.quote_date)
+            trade_date, cutoff, phase = series_asof(series)
             if (
                 len(series.daily) < 6
                 or len(series.minutes) < 240
@@ -2478,10 +2477,10 @@ async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
             or len(hub.pulse_series[spec["key"]]["series"].daily) < 6
             or len(hub.pulse_series[spec["key"]]["series"].minutes) < 240
             or (
-                session_asof(hub.pulse_series[spec["key"]]["series"].quote_date)[1]
+                series_asof(hub.pulse_series[spec["key"]]["series"])[1]
                 and not minutes_cover_asof(
                     hub.pulse_series[spec["key"]]["series"],
-                    *session_asof(hub.pulse_series[spec["key"]]["series"].quote_date),
+                    *series_asof(hub.pulse_series[spec["key"]]["series"]),
                 )
             )
         ]

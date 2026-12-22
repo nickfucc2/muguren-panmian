@@ -89,6 +89,7 @@ class Series:
     quote_close: float | None = None
     quote_pct: float | None = None
     quote_amount: float | None = None
+    session_date: str = ""
 
 
 def blank_pulse() -> dict:
@@ -378,6 +379,26 @@ def parse_realhead_amount(text: str) -> float | None:
     return amount
 
 
+def parse_realhead_session_date(text: str) -> str:
+    """realhead 的 updateTime 是行情所属交易日。time 是墙上时钟，节假日仍会写成当天。"""
+    start = text.find("(")
+    end = text.rfind(")")
+    if start < 0 or end <= start:
+        return ""
+    try:
+        payload = json.loads(text[start + 1 : end])
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    items = payload.get("items")
+    if not isinstance(items, dict):
+        return ""
+    stamp = str(items.get("updateTime") or "")
+    digits = "".join(ch for ch in stamp if ch.isdigit())
+    return digits[:8] if len(digits) >= 8 else ""
+
+
 def _quote_close(series: Series) -> float | None:
     if series.quote_close is not None and series.quote_close > 0:
         return series.quote_close
@@ -452,20 +473,37 @@ def _previous_weekday(date: str) -> str:
     return current.strftime("%Y%m%d")
 
 
-def session_asof(quote_date: str = "", now: datetime | None = None) -> tuple[str, str, str]:
-    """当前交易日、比较用的截止分钟、交易时段。
+def _last_completed_date(clock_date: str, session_date: str = "", last_daily_date: str = "") -> str:
+    dates = [date for date in (session_date, last_daily_date) if date and date < clock_date]
+    if dates:
+        return max(dates)
+    return _previous_weekday(clock_date)
 
-    收盘后截止 15:00。周末用最近一个交易日的收盘。
-    工作日即使报价还停在昨天，也按今天算，避免把昨天的比值当成现在。
+
+def session_asof(
+    quote_date: str = "",
+    now: datetime | None = None,
+    *,
+    session_date: str = "",
+    last_daily_date: str = "",
+) -> tuple[str, str, str]:
+    """当前比较用的交易日、截止分钟、交易时段。
+
+    开盘后按当天当前时刻。盘前、集合竞价、周末，以及工作日休市，
+    都回到最近一个已完成交易日的 15:00。
+    quote_date 来自墙上时钟。它等于当天、而行情日还停在昨天时，用来确认今天休市。
     """
     info = session_info(now)
     current = now_sh(now)
     clock_date = current.strftime("%Y%m%d")
     phase = str(info.get("phase") or "")
     hhmm = current.strftime("%H%M")
-    if phase == "weekend":
-        trade_date = quote_date if quote_date and quote_date <= clock_date else _previous_weekday(clock_date)
-        return trade_date, CLOSE_HHMM, phase
+    last_completed = _last_completed_date(clock_date, session_date, last_daily_date)
+    # 当天已经取到报价，但分时或 updateTime 仍停在上一个交易日，说明今天没有开市。
+    # 缓存里的旧 session_date 不能单独当成休市，否则开盘后会继续显示昨天的收盘值。
+    market_closed_today = bool(session_date and session_date < clock_date and quote_date == clock_date)
+    if phase in {"weekend", "pre", "auction"} or market_closed_today:
+        return last_completed, CLOSE_HHMM, phase
     trade_date = clock_date
     if phase in {"post", "closed"}:
         cutoff = CLOSE_HHMM
@@ -480,6 +518,16 @@ def session_asof(quote_date: str = "", now: datetime | None = None) -> tuple[str
     return trade_date, cutoff, phase
 
 
+def series_asof(series: Series, now: datetime | None = None) -> tuple[str, str, str]:
+    last_daily = series.daily[-1].date if series.daily else ""
+    return session_asof(
+        series.quote_date,
+        now,
+        session_date=series.session_date,
+        last_daily_date=last_daily,
+    )
+
+
 def _effective_cutoff(bars: list[MinuteBar], cutoff: str, phase: str) -> str | None:
     if not bars or not cutoff:
         return None
@@ -489,7 +537,12 @@ def _effective_cutoff(bars: list[MinuteBar], cutoff: str, phase: str) -> str | N
     last = max(stamps)
     if last >= cutoff:
         return cutoff
-    if phase in {"morning", "afternoon"} and last >= _shift_hhmm(cutoff, -LIVE_SLACK_MINUTES):
+    # 收盘口径必须走到 15:00。盘中半截分钟线不能当成已完成交易日的收盘值。
+    if (
+        phase in {"morning", "afternoon"}
+        and cutoff not in {CLOSE_HHMM, LUNCH_HHMM}
+        and last >= _shift_hhmm(cutoff, -LIVE_SLACK_MINUTES)
+    ):
         return last
     return None
 
@@ -523,7 +576,7 @@ def amount_ratio(
     收盘后当前分钟是 15:00，累加结果等于全天。
     """
     if trade_date is None or cutoff is None or phase is None:
-        got_date, got_cutoff, got_phase = session_asof(series.quote_date)
+        got_date, got_cutoff, got_phase = series_asof(series)
         trade_date = trade_date or got_date
         cutoff = cutoff if cutoff is not None else got_cutoff
         phase = phase or got_phase
@@ -556,7 +609,8 @@ def _today_full_amount(series: Series, trade_date: str) -> float | None:
     收盘后 realhead 成交额和走到 15:00 的分钟累加，对过的是同一口径。
     日线当天这一根有时还是半截，不能压过已经核对过的全天成交额。
     """
-    if series.quote_date == trade_date and series.quote_amount is not None and series.quote_amount > 0:
+    quote_session = series.session_date or series.quote_date
+    if quote_session == trade_date and series.quote_amount is not None and series.quote_amount > 0:
         return series.quote_amount
     today = [bar for bar in series.minutes if bar.date == trade_date]
     minute_amount = _sum_until(today, CLOSE_HHMM)
@@ -575,7 +629,7 @@ def close_amount_ratio(series: Series, *, trade_date: str | None = None) -> floa
     盘中不能用这个函数：前几日的日线成交额是全天，不是同一分钟。
     """
     if trade_date is None:
-        trade_date, _cutoff, _phase = session_asof(series.quote_date)
+        trade_date, _cutoff, _phase = series_asof(series)
     today = _today_full_amount(series, trade_date)
     if today is None or today <= 0:
         return None
@@ -612,7 +666,14 @@ def score_boards(
         closes = _rank_closes(series)
         closes_by_id[str(row["id"])] = closes
         persist_returns_by_id[str(row["id"])] = _persist_returns(series)
-        row["amt_ratio"] = amount_ratio(series, trade_date=trade_date, cutoff=cutoff, phase=phase)
+        if trade_date is None or cutoff is None or phase is None:
+            row_date, row_cutoff, row_phase = series_asof(series)
+        else:
+            row_date, row_cutoff, row_phase = trade_date, cutoff, phase
+        row["amt_ratio"] = amount_ratio(series, trade_date=row_date, cutoff=row_cutoff, phase=row_phase)
+        # 还没开盘，或今天休市时，同一时刻比较会空。改用该已完成交易日的收盘口径。
+        if row["amt_ratio"] is None and row_cutoff == CLOSE_HHMM:
+            row["amt_ratio"] = close_amount_ratio(series, trade_date=row_date)
 
     persist_window = persist_window_dates(list(persist_returns_by_id.values()), min_universe)
     if len(persist_window) < WINDOW:
