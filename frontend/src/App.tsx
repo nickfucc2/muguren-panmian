@@ -42,6 +42,9 @@ export default function App() {
   const [errors, setErrors] = useState({ indices: "", global: "", breadth: "", boards: "", stocks: "" })
   const [stockLoading, setStockLoading] = useState(false)
   const [focusCode, setFocusCode] = useState<string | null>(null)
+  // 搜索个股后，左侧申万一级列表要定位并高亮的行业。右侧仍停在这只股票所属的板块。
+  const [locateIndustry, setLocateIndustry] = useState<string | null>(null)
+  const [locateSeq, setLocateSeq] = useState(0)
   const [sideTab, setSideTab] = useState("涨跌停")
   const [returnBoard, setReturnBoard] = useState<{
     selection: Selection
@@ -61,6 +64,7 @@ export default function App() {
 
   const restoreReturnBoard = () => {
     if (!returnBoard) return
+    setLocateIndustry(null)
     setFocusCode(null)
     setMode("board")
     setKind(returnBoard.selection.kind)
@@ -457,6 +461,15 @@ export default function App() {
     }
   })
 
+  // 搜索个股后，右侧是申万三级成分，左侧列表里没有这一行；这时左侧高亮该股所属的申万一级。
+  const leftSelectedId = mode !== "board"
+    ? null
+    : selection && shownBoards.some((board) => board.id === selection.id)
+      ? selection.id
+      : locateIndustry && kind === "industry" && !level2Parent && shownBoards.some((board) => board.id === locateIndustry)
+        ? locateIndustry
+        : selection?.id || null
+
   const openedInBoard = Boolean(
     drawer && mode === "board" && visibleStocks?.items.some((row) => row.code === drawer.code),
   )
@@ -499,11 +512,22 @@ export default function App() {
           if (hit.type === "stock") {
             if (hit.board_id && hit.board_name) {
               setMode("board")
-              setKind(hit.board_kind === "concept" ? "concept" : "industry")
+              setKind("industry")
+              // 左边回到申万一级列表（原来停在某个二级列表或概念列表也一样），定位到该股所属一级。
+              if (kind !== "industry" && boardsByKind.current.industry.length) {
+                setBoards(boardsByKind.current.industry)
+              }
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")
               setReturnBoard(null)
+              const level1 = hit.parent_id && hit.parent_id.startsWith("sw1_")
+                ? hit.parent_id
+                : hit.board_id.startsWith("sw1_")
+                  ? hit.board_id
+                  : null
+              setLocateIndustry(level1)
+              if (level1) setLocateSeq((seq) => seq + 1)
               setSelection({
                 id: hit.board_id,
                 name: hit.board_name,
@@ -519,6 +543,7 @@ export default function App() {
             return
           }
           setFocusCode(null)
+          setLocateIndustry(null)
           setMode("board")
           setKind(hit.kind)
           setLevel2Error("")
@@ -574,13 +599,16 @@ export default function App() {
           <BoardTable
             kind={kind}
             items={shownBoards}
-            selectedId={mode === "board" ? selection?.id || null : null}
+            selectedId={leftSelectedId}
+            locateId={mode === "board" && kind === "industry" && !level2Parent ? locateIndustry : null}
+            locateSeq={locateSeq}
             error={level2Parent && kind === "industry" ? level2Error : errors.boards}
             source={(level2Parent && kind === "industry" ? level2Boards[0]?.source : boards[0]?.source) || ""}
             drillParent={level2Parent && kind === "industry" ? level2Parent.name : null}
             loading={(boardsLoading && boards.length === 0) || (level2Loading && kind === "industry" && Boolean(level2Parent))}
             onKind={(next) => {
               if (next === kind && !(level2Parent && kind === "industry")) return
+              setLocateIndustry(null)
               setKind(next)
               const cached = boardsByKind.current[next]
               setBoards(cached)
@@ -594,6 +622,7 @@ export default function App() {
               setErrors((prev) => ({ ...prev, boards: "" }))
             }}
             onDrill={(board) => {
+              setLocateIndustry(null)
               setKind("industry")
               setMode("board")
               setLevel2Parent(board)
@@ -603,6 +632,7 @@ export default function App() {
               setSelection({ id: board.id, name: board.name, kind: "industry" })
             }}
             onBack={() => {
+              setLocateIndustry(null)
               if (level2Parent) {
                 setSelection({ id: level2Parent.id, name: level2Parent.name, kind: "industry" })
               }
@@ -612,6 +642,7 @@ export default function App() {
               setReturnBoard(null)
             }}
             onSelect={(board) => {
+              setLocateIndustry(null)
               setFocusCode(null)
               setMode("board")
               setKind(board.kind)
