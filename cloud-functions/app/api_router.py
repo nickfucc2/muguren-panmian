@@ -221,9 +221,9 @@ def build_api_router(hub_of: HubGetter) -> APIRouter:
         return ok(data, stale, data.get("source") or "")
 
     @router.get("/flow")
-    async def flow(request: Request, node: str = Query(""), kind: str = Query("board")):
+    async def flow(request: Request, node: str = Query(""), kind: str = Query("industry")):
         try:
-            data, stale = await get_flow(hub_of(request), kind or "board", node or None)
+            data, stale = await get_flow(hub_of(request), kind or "industry", node or None)
         except UpstreamError as exc:
             return fail(exc)
         return ok(data, stale, data.get("source") or "")
