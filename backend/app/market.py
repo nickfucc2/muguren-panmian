@@ -131,6 +131,8 @@ from app.turnover import (
 PULSE_AUTO = os.environ.get("MUGUREN_PULSE", "1") != "0"
 # 测试里关掉全市场快照循环，避免单测启动时去翻全市场名单。
 MARKET_SNAP_AUTO = os.environ.get("MUGUREN_MARKET_SNAP", "1") != "0"
+# 测试里关掉板块资金分钟采集，避免单测启动时去拉财联社榜单。
+PLATE_FUND_AUTO = os.environ.get("MUGUREN_PLATE_FUND", "1") != "0"
 PULSE_CONCURRENCY = 8
 PULSE_MISS_TTL = 90
 
@@ -264,6 +266,9 @@ class Hub:
         self.market_snap_nodes: set[str] = {"hs_a"}
         self.market_snap_tasks: dict[str, asyncio.Task] = {}
         self._market_snap_task: asyncio.Task | None = None
+        # 当天财联社板块主力净流入分钟序列。重启后从磁盘快照接着画。
+        self.plate_fund: dict | None = None
+        self._plate_fund_task: asyncio.Task | None = None
 
     def start_warmer(self) -> None:
         if self._warm_task is None or self._warm_task.done():
@@ -271,6 +276,10 @@ class Hub:
             self._warm_task = asyncio.create_task(warm_loop(self), name="muguren-warmer")
         if MARKET_SNAP_AUTO and (self._market_snap_task is None or self._market_snap_task.done()):
             self._market_snap_task = asyncio.create_task(market_snap_loop(self), name="muguren-market-snap")
+        if PLATE_FUND_AUTO and (self._plate_fund_task is None or self._plate_fund_task.done()):
+            from app.plate_fund import plate_fund_loop
+
+            self._plate_fund_task = asyncio.create_task(plate_fund_loop(self), name="muguren-plate-fund")
 
     async def aclose(self) -> None:
         self._warm_stop.set()
@@ -286,6 +295,12 @@ class Hub:
             except (asyncio.TimeoutError, Exception):
                 self._market_snap_task.cancel()
             self._market_snap_task = None
+        if self._plate_fund_task is not None:
+            try:
+                await asyncio.wait_for(self._plate_fund_task, timeout=2)
+            except (asyncio.TimeoutError, Exception):
+                self._plate_fund_task.cancel()
+            self._plate_fund_task = None
         pending = [task for task in self.hot_concept_tasks.values() if not task.done()]
         pending.extend(task for task in self.pulse_tasks.values() if not task.done())
         pending.extend(task for task in self.market_snap_tasks.values() if not task.done())
@@ -330,6 +345,8 @@ def _headers(url: str) -> dict[str, str]:
         return {"Referer": "https://finance.qq.com/"}
     if "10jqka.com.cn" in url or "thsi.cn" in url:
         return {"Referer": "https://eq.10jqka.com.cn/"}
+    if "cls.cn" in url:
+        return {"Referer": "https://www.cls.cn/hotplate"}
     return {}
 
 
@@ -4157,61 +4174,11 @@ async def get_rhythm(hub: Hub) -> tuple[dict, bool]:
 
 
 async def get_flow(hub: Hub, kind: str, node: str | None = None) -> tuple[dict, bool]:
-    """资金流向只保留当前板块成分成交额 TOP。"""
-    info = session_info()
-    if kind not in {"board", ""}:
-        raise UpstreamError("参数", "资金流向只支持当前板块")
-    node = clean_node(node) if node else None
-    if not node:
-        return {
-            "kind": "board",
-            "node": None,
-            "name": None,
-            "total_amount": None,
-            "items": [],
-            "source": "",
-            "note": "先在左侧点一个申万或概念板块，这里按该板块成分成交额给出 TOP。公开主力净流入对申万成分不可用，净流入列留空。",
-        }, False
+    """财联社板块主力净流入趋势。不跟左侧选中的申万/同花顺板块走。"""
+    from app.plate_fund import get_plate_fund_flow
 
-    async def factory():
-        stocks, _stale = await get_stock_list(hub, node=node, codes=None, scope="board")
-        rows = list(stocks.get("items") or [])
-        amounts = [row["amount"] for row in rows if isinstance(row.get("amount"), (int, float))]
-        total_amount = sum(amounts) if amounts else None
-        ranked = sorted(
-            (row for row in rows if row.get("amount") is not None),
-            key=lambda item: item["amount"],
-            reverse=True,
-        )[:10]
-        items = []
-        for index, row in enumerate(ranked, start=1):
-            items.append({
-                "code": row.get("code"),
-                "name": row.get("name"),
-                "pct": row.get("pct"),
-                "amount": row.get("amount"),
-                "net": None,
-                "rank": index,
-                "score": row.get("score"),
-            })
-        board_name = stocks.get("name") or (hub.board_meta.get(node or "") or {}).get("name") or node
-        note = (
-            f"当前板块「{board_name}」成分按成交额 TOP {len(items)}。"
-            "公开源没有稳定的板块内主力净流入，净流入列留空，不编数字。"
-        )
-        if stocks.get("truncated"):
-            note = "成分未取全，总成交额和 TOP 可能少计。" + note
-        return {
-            "kind": "board",
-            "node": node,
-            "name": board_name,
-            "total_amount": total_amount,
-            "items": items,
-            "source": stocks.get("source") or "板块成分成交额",
-            "note": note,
-        }
-
-    return await hub.store.fetch(f"flow-board:{node}", ttl_for("heavy", info), factory, stale=900, fail_cooldown=8)
+    wanted = kind if kind in {"industry", "concept"} else "industry"
+    return await get_plate_fund_flow(hub, wanted)
 
 
 async def _quote_date(hub: Hub) -> str:

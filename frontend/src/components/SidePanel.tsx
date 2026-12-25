@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
 import type { BoardLadder, Flow, Hot, HotColumn, HotConcept, HotItem, HotMerged, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
+import { FlowChart } from "./FlowChart"
 import { ScoreMark } from "./ScoreMark"
 
 const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "热榜"] as const
@@ -240,6 +241,7 @@ export function SidePanel({
   const [unusualError, setUnusualError] = useState("")
   const [unusualScope, setUnusualScope] = useState<"market" | "board">("market")
   const [flowError, setFlowError] = useState("")
+  const [flowKind, setFlowKind] = useState<"industry" | "concept">("industry")
 
   const heavy = session?.polls.heavy
   const phase = session?.phase
@@ -312,37 +314,29 @@ export function SidePanel({
 
   useEffect(() => {
     if (!heavy || tab !== "资金") return
-    if (!boardId) {
-      setFlow({
-        kind: "board",
-        source: "",
-        items: [],
-        note: "先在左侧点一个申万或概念板块，这里按该板块成分成交额给出 TOP。公开主力净流入对申万成分不可用，净流入列留空。",
-        node: null,
-        name: null,
-        total_amount: null,
-      })
-      setFlowError("")
-      return
-    }
     let dead = false
-    api<Flow>(`/api/flow?kind=board&node=${encodeURIComponent(boardId)}`)
-      .then((res) => {
-        if (!dead) {
-          setFlow(res.data)
-          setFlowError("")
-        }
-      })
-      .catch((err: unknown) => {
-        if (!dead) {
-          setFlow(null)
-          setFlowError(err instanceof Error ? err.message : "资金流向加载失败")
-        }
-      })
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      try {
+        const res = await api<Flow>(`/api/flow?kind=${flowKind}`)
+        if (dead) return
+        setFlow(res.data)
+        setFlowError("")
+      } catch (err) {
+        if (!dead) setFlowError(err instanceof Error ? err.message : "资金流向加载失败")
+      }
+      if (!dead) timer = window.setTimeout(run, Math.max(15, heavy) * 1000)
+    }
+    run()
     return () => {
       dead = true
+      window.clearTimeout(timer)
     }
-  }, [tab, heavy, phase, boardId])
+  }, [tab, heavy, phase, flowKind])
 
   useEffect(() => {
     if (!heavy || tab !== "热榜") return
@@ -400,7 +394,7 @@ export function SidePanel({
           </button>
         ))}
       </div>
-      <div className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
+      <div className={`scroll min-h-0 w-full max-w-full flex-1 ${tab === "资金" ? "flex flex-col overflow-hidden" : "overflow-auto"}`}>
         {limitsError && (tab === "涨跌停" || tab === "梯队") && <p className="px-3 py-2 text-[12px] text-up">{limitsError}</p>}
         {tab === "涨跌停" && (
           <div>
@@ -542,43 +536,36 @@ export function SidePanel({
           </div>
         )}
         {tab === "资金" && (
-          <div>
-            {flowError && <p className="px-3 text-[12px] text-up">{flowError}</p>}
-            <p className="px-3 pt-2 pb-1 text-[12px] text-paper">
-              {flow?.name || board?.name || "未选板块"}
-              {flow?.total_amount != null && (
-                <span className="ml-2 text-muted">总成交额 {amount(flow.total_amount)}</span>
-              )}
-            </p>
-            <p className="px-3 text-[11px] leading-4 text-muted">{flow?.note} {flow?.source}</p>
-            <ul>
-              <li className="flex items-center gap-2 px-3 py-1 text-[11px] text-muted">
-                <span className="w-6">#</span>
-                <span className="w-20">名称</span>
-                <span className="w-14 text-right">涨幅</span>
-                <span className="w-14 text-right">净流入</span>
-                <span className="ml-auto text-right">成交额</span>
-              </li>
-              {(flow?.items || []).map((row) => (
-                <li key={row.code || row.name}>
-                  <button
-                    type="button"
-                    className="flex w-full items-baseline gap-2 px-3 py-1 text-left text-[13px] hover:bg-panel-2"
-                    onClick={() => row.code && onOpen(row.code, row.name)}
-                  >
-                    <span className="num w-6 text-muted">{row.rank ?? "—"}</span>
-                    <span className="w-20 truncate">{row.name}</span>
-                    <span className={`num w-14 text-right ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
-                    <span className="num w-14 text-right text-muted">{row.net == null ? "—" : amount(row.net)}</span>
-                    <span className="num ml-auto text-right">{amount(row.amount)}</span>
-                  </button>
-                </li>
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 py-1 text-[12px]">
+              {([
+                ["industry", "行业"],
+                ["concept", "概念"],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`rounded px-2 py-0.5 ${flowKind === id ? "bg-ink text-paper" : "text-muted"}`}
+                  onClick={() => setFlowKind(id)}
+                >
+                  {label}
+                </button>
               ))}
-            </ul>
-            {flow && flow.items.length === 0 && (
-              <p className="px-3 py-4 text-sm text-muted">
-                {!boardId ? "先在左侧选择板块" : "资金列表是空的"}
-              </p>
+              <span className="ml-auto text-[11px] text-muted">主力净流入 · 亿元</span>
+            </div>
+            {flowError && <p className="shrink-0 px-3 text-[12px] text-up">{flowError}</p>}
+            <p className="shrink-0 px-3 text-[11px] leading-4 text-muted">
+              {flow?.note || "财联社主力净流入（超大单+大单）；分时由本站每分钟采集财联社快照生成"}
+            </p>
+            {flow?.policy && <p className="shrink-0 px-3 text-[11px] leading-4 text-muted">{flow.policy}</p>}
+            {!flow && !flowError && <p className="px-3 py-4 text-sm text-muted">加载中</p>}
+            {flow && (
+              <FlowChart
+                slots={flow.slots || []}
+                minutes={flow.minutes || []}
+                series={flow.series || []}
+                emptyReason={flow.empty_reason}
+              />
             )}
           </div>
         )}

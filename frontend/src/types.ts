@@ -290,25 +290,28 @@ export interface Limits {
   note: string
 }
 
-export interface FlowItem {
-  id?: string
-  code?: string
+export interface FlowSeries {
+  code: string
   name: string
-  pct?: number | null
-  amount?: number | null
-  net?: number | null
-  rank?: number | null
-  score?: number | null
+  side: "in" | "out"
+  net: number | null
+  net_yi: number | null
+  values: (number | null)[]
 }
 
 export interface Flow {
-  kind: string
+  kind: "industry" | "concept" | string
+  date: string
+  unit: string
   source: string
-  items: FlowItem[]
   note: string
-  node?: string | null
-  name?: string | null
-  total_amount?: number | null
+  empty_reason?: string | null
+  collecting?: boolean
+  last_ok?: string | null
+  minutes: string[]
+  slots: string[]
+  series: FlowSeries[]
+  policy?: string
 }
 
 export interface LhbRow {
