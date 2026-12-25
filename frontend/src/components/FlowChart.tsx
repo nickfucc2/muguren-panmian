@@ -1,75 +1,212 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { toneClass } from "../format"
 import type { FlowSeries } from "../types"
 
-const LINE_COLORS = [
+const INFLOW_COLORS = [
   "#ef4d4d",
-  "#f0a05a",
+  "#f57c47",
+  "#e8a849",
+  "#f2cf66",
+  "#df6c8b",
+  "#ff9b73",
+  "#c9624a",
   "#d7b15a",
-  "#e8d48b",
-  "#7dcea0",
-  "#1fa971",
-  "#5dade2",
-  "#7f8cff",
-  "#c39bd3",
-  "#f1948a",
-  "#76d7c4",
-  "#f7dc6f",
-  "#85c1e9",
-  "#d98880",
-  "#82e0aa",
-  "#f5b041",
-  "#bb8fce",
-  "#73c6b6",
-  "#f0b27a",
-  "#aed6f1",
+  "#e07a7a",
+  "#b87449",
 ]
 
-function slotIndex(slots: string[], stamp: string): number {
-  const index = slots.indexOf(stamp)
-  return index >= 0 ? index : -1
-}
+const OUTFLOW_COLORS = [
+  "#1fa971",
+  "#33c9a6",
+  "#3bb3c3",
+  "#5da9e9",
+  "#69cf82",
+  "#4cc9b0",
+  "#5b9bd5",
+  "#7fd1ae",
+  "#399e85",
+  "#7cb7d9",
+]
 
-function yiText(value: number | null | undefined): string {
+export type FlowSideFilter = "all" | "in" | "out"
+type XAxisMode = "auto" | "zoom" | "full"
+
+function yiText(value: number | null | undefined, withUnit = true): string {
   if (value == null || Number.isNaN(value)) return "—"
   const sign = value > 0 ? "+" : ""
-  return `${sign}${value.toFixed(2)}`
+  return `${sign}${value.toFixed(2)}${withUnit ? "亿" : ""}`
 }
 
-export function FlowChart({
+function tickText(value: number): string {
+  if (Math.abs(value) < 0.005) return "0"
+  const abs = Math.abs(value)
+  const digits = abs >= 10 ? 0 : 1
+  const sign = value > 0 ? "+" : ""
+  return `${sign}${value.toFixed(digits)}`
+}
+
+function seriesDelta(item: FlowSeries): { delta: number; firstIndex: number; lastIndex: number } | null {
+  let firstIndex = -1
+  let lastIndex = -1
+  for (let i = 0; i < item.values.length; i += 1) {
+    if (item.values[i] != null) {
+      if (firstIndex < 0) firstIndex = i
+      lastIndex = i
+    }
+  }
+  if (firstIndex < 0 || lastIndex <= firstIndex) return null
+  const first = item.values[firstIndex]
+  const last = item.values[lastIndex]
+  if (first == null || last == null) return null
+  return { delta: last - first, firstIndex, lastIndex }
+}
+
+function niceBounds(values: number[]): { yMin: number; yMax: number; ticks: number[] } {
+  if (!values.length) {
+    return { yMin: -1, yMax: 1, ticks: [1, 0, -1] }
+  }
+  const rawMin = Math.min(0, ...values)
+  const rawMax = Math.max(0, ...values)
+  const span = rawMax - rawMin || 1
+  const yMin = rawMin < 0 ? rawMin - span * 0.1 : 0
+  const yMax = rawMax > 0 ? rawMax + span * 0.1 : 0
+  const finalMin = yMin === yMax ? -1 : yMin
+  const finalMax = yMin === yMax ? 1 : yMax
+  const ticks: number[] = []
+  if (finalMax > 0) {
+    ticks.push(finalMax)
+    if (finalMin === 0) ticks.push(finalMax / 2)
+  }
+  ticks.push(0)
+  if (finalMin < 0) {
+    if (finalMax === 0) ticks.push(finalMin / 2)
+    ticks.push(finalMin)
+  }
+  return { yMin: finalMin, yMax: finalMax, ticks }
+}
+
+function FlowCanvas({
   slots,
   minutes,
-  series,
-  emptyReason,
+  visibleSeries,
+  colorMap,
+  sideFilter,
+  xMode,
+  activeCode,
+  pinnedCode,
+  expanded,
+  onHoverCode,
+  onTogglePin,
 }: {
   slots: string[]
   minutes: string[]
-  series: FlowSeries[]
-  emptyReason?: string | null
+  visibleSeries: FlowSeries[]
+  colorMap: Map<string, string>
+  sideFilter: FlowSideFilter
+  xMode: "zoom" | "full"
+  activeCode: string | null
+  pinnedCode: string | null
+  expanded: boolean
+  onHoverCode: (code: string | null) => void
+  onTogglePin: (code: string) => void
 }) {
-  const width = 540
-  const height = 142
-  const pad = { l: 38, r: 10, t: 8, b: 20 }
-  const innerW = width - pad.l - pad.r
-  const innerH = height - pad.t - pad.b
-  const axis = slots.length > 0 ? slots : minutes
-  const values = series.flatMap((item) => item.values.filter((value): value is number => value != null))
-  const rawMin = values.length ? Math.min(0, ...values) : -1
-  const rawMax = values.length ? Math.max(0, ...values) : 1
-  const span = rawMax - rawMin || 1
-  const yMin = rawMin - span * 0.08
-  const yMax = rawMax + span * 0.08
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const [boxWidth, setBoxWidth] = useState(expanded ? 860 : 420)
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const update = () => {
+      const w = Math.round(el.getBoundingClientRect().width)
+      if (w > 120) setBoxWidth(w)
+    }
+    update()
+    if (typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+
+  const height = expanded ? 300 : 116
+  const pad = { l: 38, r: expanded ? 92 : 12, t: 10, b: 18 }
+  const width = Math.max(boxWidth, 240)
+  const innerW = Math.max(width - pad.l - pad.r, 80)
+  const innerH = Math.max(height - pad.t - pad.b, 50)
+
+  const axis = xMode === "full" && slots.length > 0 ? slots : minutes
+  const axisIndexMap = useMemo(() => {
+    const map = new Map<string, number>()
+    axis.forEach((stamp, i) => map.set(stamp, i))
+    return map
+  }, [axis])
+
+  const allValues = useMemo(
+    () => visibleSeries.flatMap((item) => item.values.filter((v): v is number => v != null)),
+    [visibleSeries],
+  )
+  const { yMin, yMax, ticks } = useMemo(() => niceBounds(allValues), [allValues])
   const ySpan = yMax - yMin || 1
 
-  const xOf = (stamp: string) => {
-    const index = slotIndex(axis, stamp)
-    const denom = Math.max(axis.length - 1, 1)
-    const safe = index >= 0 ? index : 0
-    return pad.l + (safe / denom) * innerW
-  }
-  const yOf = (value: number) => pad.t + ((yMax - value) / ySpan) * innerH
+  const xOf = useCallback(
+    (stamp: string) => {
+      if (axis.length <= 1) return pad.l + innerW * 0.5
+      const idx = axisIndexMap.get(stamp)
+      const safe = idx == null ? 0 : idx
+      return pad.l + (safe / (axis.length - 1)) * innerW
+    },
+    [axis.length, axisIndexMap, innerW, pad.l],
+  )
+  const yOf = useCallback(
+    (value: number) => pad.t + ((yMax - value) / ySpan) * innerH,
+    [innerH, pad.t, yMax, ySpan],
+  )
+  const zeroY = yOf(0)
 
-  const ticks = [yMax, 0, yMin].filter((value, index, list) => list.indexOf(value) === index)
-  const xLabels = ["09:30", "10:30", "11:30", "14:00", "15:00"]
+  const minuteXs = useMemo(() => minutes.map((stamp) => xOf(stamp)), [minutes, xOf])
+
+  const xLabels = useMemo(() => {
+    if (xMode === "full" && slots.length > 0) {
+      return ["09:30", "10:30", "11:30", "14:00", "15:00"].filter((label) => axisIndexMap.has(label))
+    }
+    if (minutes.length <= 1) return minutes
+    const count = Math.min(expanded ? 6 : 4, minutes.length)
+    const picked: string[] = []
+    for (let i = 0; i < count; i += 1) {
+      const idx = Math.round((i * (minutes.length - 1)) / (count - 1))
+      const stamp = minutes[idx]
+      if (stamp && !picked.includes(stamp)) picked.push(stamp)
+    }
+    return picked
+  }, [xMode, slots.length, axisIndexMap, minutes, expanded])
+
+  const featuredCodes = useMemo(() => {
+    const perSide = sideFilter === "all" ? (expanded ? 4 : 3) : expanded ? 6 : 5
+    const set = new Set<string>()
+    let inCount = 0
+    let outCount = 0
+    for (const item of visibleSeries) {
+      if (item.side === "in" && inCount < perSide) {
+        set.add(item.code)
+        inCount += 1
+      } else if (item.side === "out" && outCount < perSide) {
+        set.add(item.code)
+        outCount += 1
+      }
+    }
+    return set
+  }, [visibleSeries, sideFilter, expanded])
+
+  // Put highlighted/featured lines on top so they are never buried behind background curves.
+  const orderedSeries = useMemo(() => {
+    const rank = (item: FlowSeries) => {
+      if (item.code === activeCode) return 3
+      if (featuredCodes.has(item.code)) return 2
+      return 1
+    }
+    return [...visibleSeries].sort((a, b) => rank(a) - rank(b))
+  }, [visibleSeries, activeCode, featuredCodes])
 
   function segments(item: FlowSeries): string[] {
     const paths: string[] = []
@@ -83,89 +220,721 @@ export function FlowChart({
         }
         return
       }
-      current.push(`${current.length ? "L" : "M"}${xOf(stamp).toFixed(2)},${yOf(value).toFixed(2)}`)
+      current.push(`${current.length ? "L" : "M"}${xOf(stamp).toFixed(1)},${yOf(value).toFixed(1)}`)
     })
     if (current.length) paths.push(current.join(" "))
     return paths
   }
 
+  // Right-edge labels in expanded modal with simple vertical de-overlap.
+  const endLabels = useMemo(() => {
+    if (!expanded || !minutes.length) return []
+    const candidates: { code: string; name: string; color: string; x: number; y: number; active: boolean }[] = []
+    for (const item of visibleSeries) {
+      const isTarget = activeCode ? item.code === activeCode : featuredCodes.has(item.code)
+      if (!isTarget) continue
+      let lastIdx = -1
+      for (let i = item.values.length - 1; i >= 0; i -= 1) {
+        if (item.values[i] != null) {
+          lastIdx = i
+          break
+        }
+      }
+      if (lastIdx < 0) continue
+      const v = item.values[lastIdx]
+      const stamp = minutes[lastIdx]
+      if (v == null || !stamp) continue
+      candidates.push({
+        code: item.code,
+        name: item.name,
+        color: colorMap.get(item.code) || "#e7eee0",
+        x: xOf(stamp) + 5,
+        y: yOf(v),
+        active: item.code === activeCode,
+      })
+    }
+    candidates.sort((a, b) => a.y - b.y)
+    const minGap = 15
+    const minY = pad.t + 6
+    if (candidates[0] && candidates[0].y < minY) candidates[0].y = minY
+    for (let i = 1; i < candidates.length; i += 1) {
+      if (candidates[i].y - candidates[i - 1].y < minGap) {
+        candidates[i].y = candidates[i - 1].y + minGap
+      }
+    }
+    const maxY = height - pad.b - 2
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+      if (candidates[i].y > maxY) candidates[i].y = maxY
+      if (i > 0 && candidates[i].y - candidates[i - 1].y < minGap) {
+        candidates[i - 1].y = candidates[i].y - minGap
+      }
+    }
+    return candidates
+  }, [expanded, minutes, visibleSeries, activeCode, featuredCodes, colorMap, height, pad.b, pad.t, xOf, yOf])
+
+  function handlePointerMove(clientX: number) {
+    const el = wrapRef.current
+    if (!el || !minuteXs.length) return
+    const rect = el.getBoundingClientRect()
+    const localX = clientX - rect.left
+    if (localX < pad.l - 8 || localX > width - pad.r + 8) {
+      setHoverIdx(null)
+      return
+    }
+    let bestIdx = 0
+    let bestDist = Infinity
+    for (let i = 0; i < minuteXs.length; i += 1) {
+      const dist = Math.abs(minuteXs[i] - localX)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestIdx = i
+      }
+    }
+    setHoverIdx(bestIdx)
+  }
+
+  const tooltipData = useMemo(() => {
+    if (hoverIdx == null || !minutes[hoverIdx]) return null
+    const stamp = minutes[hoverIdx]
+    const x = minuteXs[hoverIdx] ?? pad.l
+    const rows: { code: string; name: string; value: number; color: string; side: "in" | "out" }[] = []
+    for (const item of visibleSeries) {
+      const v = item.values[hoverIdx]
+      if (v == null) continue
+      rows.push({
+        code: item.code,
+        name: item.name,
+        value: v,
+        color: colorMap.get(item.code) || "#e7eee0",
+        side: item.side,
+      })
+    }
+    let picked: typeof rows
+    if (activeCode) {
+      const exact = rows.find((r) => r.code === activeCode)
+      picked = exact ? [exact] : []
+    } else if (sideFilter === "all") {
+      const ins = rows.filter((r) => r.side === "in").sort((a, b) => b.value - a.value).slice(0, 3)
+      const outs = rows.filter((r) => r.side === "out").sort((a, b) => a.value - b.value).slice(0, 3)
+      picked = [...ins, ...outs]
+    } else if (sideFilter === "in") {
+      picked = rows.sort((a, b) => b.value - a.value).slice(0, 5)
+    } else {
+      picked = rows.sort((a, b) => a.value - b.value).slice(0, 5)
+    }
+    return { stamp, x, picked }
+  }, [hoverIdx, minutes, minuteXs, visibleSeries, colorMap, activeCode, sideFilter, pad.l])
+
+  const placeTooltipLeft = tooltipData ? tooltipData.x > width * 0.56 : false
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col px-2 pt-1">
-      <svg viewBox={`0 0 ${width} ${height}`} className="h-[142px] w-full shrink-0" preserveAspectRatio="none" role="img" aria-label="板块主力净流入趋势">
-        <rect x="0" y="0" width={width} height={height} fill="transparent" />
-        {ticks.map((tick) => (
-          <g key={tick}>
-            <line
-              x1={pad.l}
-              x2={width - pad.r}
-              y1={yOf(tick)}
-              y2={yOf(tick)}
-              stroke={tick === 0 ? "#93a08a" : "#343d2e"}
-              strokeWidth={tick === 0 ? 1.1 : 0.7}
-            />
-            <text x={pad.l - 4} y={yOf(tick) + 3} textAnchor="end" fill="#93a08a" fontSize="9">
-              {tick.toFixed(tick === 0 ? 0 : 1)}
-            </text>
-          </g>
-        ))}
-        {xLabels.map((label) => {
-          if (!axis.includes(label)) return null
+    <div
+      ref={wrapRef}
+      className="relative w-full shrink-0 select-none"
+      onMouseMove={(e) => handlePointerMove(e.clientX)}
+      onMouseLeave={() => setHoverIdx(null)}
+      onTouchMove={(e) => {
+        if (e.touches[0]) handlePointerMove(e.touches[0].clientX)
+      }}
+      onTouchEnd={() => setHoverIdx(null)}
+    >
+      <svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        className="block w-full"
+        role="img"
+        aria-label="板块主力净流入趋势图"
+      >
+        {/* Subtle positive / negative shading around the zero baseline */}
+        {zeroY > pad.t && (
+          <rect
+            x={pad.l}
+            y={pad.t}
+            width={innerW}
+            height={Math.max(0, Math.min(zeroY, height - pad.b) - pad.t)}
+            fill="rgba(239, 77, 77, 0.035)"
+          />
+        )}
+        {zeroY < height - pad.b && (
+          <rect
+            x={pad.l}
+            y={Math.max(pad.t, zeroY)}
+            width={innerW}
+            height={Math.max(0, height - pad.b - Math.max(pad.t, zeroY))}
+            fill="rgba(31, 169, 113, 0.035)"
+          />
+        )}
+
+        {/* Horizontal gridlines & Y ticks */}
+        {ticks.map((tick, idx) => {
+          const y = yOf(tick)
+          const isZero = Math.abs(tick) < 0.005
           return (
-            <text key={label} x={xOf(label)} y={height - 6} textAnchor="middle" fill="#93a08a" fontSize="9">
+            <g key={`${idx}-${tick.toFixed(3)}`}>
+              <line
+                x1={pad.l}
+                x2={width - pad.r}
+                y1={y}
+                y2={y}
+                stroke={isZero ? "#66745e" : "#2a3326"}
+                strokeWidth={isZero ? 1 : 0.75}
+                strokeDasharray={isZero ? undefined : "2 3"}
+              />
+              <text
+                x={pad.l - 5}
+                y={y + 3}
+                textAnchor="end"
+                fill={isZero ? "#c7d3be" : "#889680"}
+                fontSize="10"
+                className="num"
+              >
+                {tickText(tick)}
+              </text>
+            </g>
+          )
+        })}
+
+        {/* Lunch break divider in full-day mode */}
+        {xMode === "full" && axisIndexMap.has("11:30") && (
+          <line
+            x1={xOf("11:30")}
+            x2={xOf("11:30")}
+            y1={pad.t}
+            y2={height - pad.b}
+            stroke="#2a3326"
+            strokeWidth="0.75"
+            strokeDasharray="2 3"
+          />
+        )}
+
+        {/* X-axis timestamps */}
+        {xLabels.map((label, idx) => {
+          const x = xOf(label)
+          const anchor =
+            xLabels.length === 1
+              ? "middle"
+              : idx === 0
+                ? "start"
+                : idx === xLabels.length - 1
+                  ? "end"
+                  : "middle"
+          return (
+            <text key={label} x={x} y={height - 4} textAnchor={anchor} fill="#889680" fontSize="10" className="num">
               {label}
             </text>
           )
         })}
-        {series.map((item, index) => {
-          const color = LINE_COLORS[index % LINE_COLORS.length]
-          return segments(item).map((d, part) => (
-            <path
-              key={`${item.code}-${part}`}
-              d={d}
-              fill="none"
-              stroke={color}
-              strokeWidth="1.4"
-              strokeLinejoin="round"
-              strokeLinecap="round"
-            />
-          ))
+
+        {/* Series paths */}
+        {orderedSeries.map((item) => {
+          const color = colorMap.get(item.code) || "#e7eee0"
+          const isActive = item.code === activeCode
+          const isFeatured = featuredCodes.has(item.code)
+          const opacity = activeCode ? (isActive ? 1 : 0.14) : isFeatured ? 0.92 : 0.26
+          const strokeWidth = activeCode ? (isActive ? 2.3 : 1) : isFeatured ? 1.65 : 1
+          return (
+            <g
+              key={item.code}
+              className="cursor-pointer"
+              onMouseEnter={() => onHoverCode(item.code)}
+              onMouseLeave={() => onHoverCode(null)}
+              onClick={() => onTogglePin(item.code)}
+            >
+              {segments(item).map((d, part) => (
+                <path
+                  key={`${item.code}-${part}`}
+                  d={d}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={strokeWidth}
+                  strokeOpacity={opacity}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              ))}
+            </g>
+          )
         })}
-        {series.map((item, index) => {
-          const lastIndex = [...item.values].map((value, i) => (value == null ? -1 : i)).filter((i) => i >= 0).pop()
-          if (lastIndex == null) return null
-          const stamp = minutes[lastIndex]
-          const value = item.values[lastIndex]
+
+        {/* End dots (or single-point dots) */}
+        {orderedSeries.map((item) => {
+          let lastIdx = -1
+          for (let i = item.values.length - 1; i >= 0; i -= 1) {
+            if (item.values[i] != null) {
+              lastIdx = i
+              break
+            }
+          }
+          if (lastIdx < 0) return null
+          const stamp = minutes[lastIdx]
+          const value = item.values[lastIdx]
           if (!stamp || value == null) return null
+          const color = colorMap.get(item.code) || "#e7eee0"
+          const isActive = item.code === activeCode
+          const isFeatured = featuredCodes.has(item.code)
+          const opacity = activeCode ? (isActive ? 1 : 0.16) : isFeatured ? 0.95 : 0.35
+          const radius = isActive ? 3.4 : minutes.length === 1 ? 3 : isFeatured ? 2.2 : 1.5
           return (
             <circle
-              key={`${item.code}-dot`}
+              key={`${item.code}-end`}
               cx={xOf(stamp)}
               cy={yOf(value)}
-              r="2"
-              fill={LINE_COLORS[index % LINE_COLORS.length]}
+              r={radius}
+              fill={color}
+              fillOpacity={opacity}
+              stroke={isActive ? "#141814" : "none"}
+              strokeWidth={isActive ? 1 : 0}
             />
           )
         })}
-      </svg>
-      {series.length === 0 && (
-        <p className="px-1 pb-2 text-[12px] leading-5 text-muted">{emptyReason || "暂无分时曲线"}</p>
-      )}
-      {series.length > 0 && (
-        <ul className="scroll grid min-h-0 flex-1 grid-cols-2 gap-x-2 gap-y-0 overflow-auto px-1 pb-1">
-          {series.map((item, index) => (
-            <li key={item.code} className="flex min-w-0 items-baseline gap-1 text-[11px] leading-4">
-              <span
-                className="mt-1 inline-block h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ background: LINE_COLORS[index % LINE_COLORS.length] }}
+
+        {/* Right-edge direct labels in expanded view */}
+        {endLabels.map((lbl) => (
+          <text
+            key={`${lbl.code}-lbl`}
+            x={Math.min(lbl.x, width - pad.r + 4)}
+            y={lbl.y + 3}
+            fill={lbl.color}
+            fontSize="10"
+            fontWeight={lbl.active ? 600 : 400}
+            className="cursor-pointer"
+            onMouseEnter={() => onHoverCode(lbl.code)}
+            onMouseLeave={() => onHoverCode(null)}
+            onClick={() => onTogglePin(lbl.code)}
+          >
+            {lbl.name.length > 6 ? `${lbl.name.slice(0, 6)}…` : lbl.name}
+          </text>
+        ))}
+
+        {/* Interactive crosshair */}
+        {tooltipData && (
+          <g className="pointer-events-none">
+            <line
+              x1={tooltipData.x}
+              x2={tooltipData.x}
+              y1={pad.t}
+              y2={height - pad.b}
+              stroke="#d7b15a"
+              strokeOpacity="0.65"
+              strokeWidth="1"
+              strokeDasharray="2 2"
+            />
+            {tooltipData.picked.map((row) => (
+              <circle
+                key={`${row.code}-hover`}
+                cx={tooltipData.x}
+                cy={yOf(row.value)}
+                r={row.code === activeCode ? 3.8 : 2.6}
+                fill={row.color}
+                stroke="#141814"
+                strokeWidth="1"
               />
-              <span className="min-w-0 truncate text-paper" title={item.name}>
-                {item.name}
-              </span>
-              <span className={`num ml-auto shrink-0 ${toneClass(item.net_yi)}`}>{yiText(item.net_yi)}</span>
-            </li>
-          ))}
+            ))}
+          </g>
+        )}
+      </svg>
+
+      {/* Floating crosshair tooltip */}
+      {tooltipData && tooltipData.picked.length > 0 && (
+        <div
+          className="pointer-events-none absolute top-1.5 z-20 min-w-[144px] rounded border border-line bg-ink/95 px-2 py-1.5 shadow-lg backdrop-blur-xs"
+          style={
+            placeTooltipLeft
+              ? { right: Math.max(width - tooltipData.x + 10, 8) }
+              : { left: Math.min(tooltipData.x + 10, Math.max(8, width - 160)) }
+          }
+        >
+          <div className="mb-1 flex items-center justify-between gap-2 border-b border-line/70 pb-0.5 text-[10px] text-muted">
+            <span className="num text-gold">{tooltipData.stamp}</span>
+            <span>{pinnedCode ? "已锁定" : "主力净流入"}</span>
+          </div>
+          <ul className="space-y-0.5">
+            {tooltipData.picked.map((row) => (
+              <li key={row.code} className="flex items-center gap-1.5 text-[11px] leading-4">
+                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: row.color }} />
+                <span className="max-w-[84px] truncate text-paper">{row.name}</span>
+                <span className={`num ml-auto shrink-0 ${toneClass(row.value)}`}>{yiText(row.value)}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FlowRankList({
+  title,
+  tone,
+  items,
+  maxAbs,
+  colorMap,
+  activeCode,
+  pinnedCode,
+  showDelta,
+  firstStamp,
+  onHover,
+  onTogglePin,
+}: {
+  title: string
+  tone: "in" | "out"
+  items: FlowSeries[]
+  maxAbs: number
+  colorMap: Map<string, string>
+  activeCode: string | null
+  pinnedCode: string | null
+  showDelta: boolean
+  firstStamp?: string
+  onHover: (code: string | null) => void
+  onTogglePin: (code: string) => void
+}) {
+  const sumYi = items.reduce((acc, item) => acc + (item.net_yi ?? 0), 0)
+  return (
+    <div className="min-w-0">
+      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-line/80 bg-panel px-1.5 py-0.5 text-[11px]">
+        <span className={tone === "in" ? "font-medium text-up" : "font-medium text-down"}>
+          {title}
+          <span className="num ml-1 text-[10px] font-normal text-muted">({items.length})</span>
+        </span>
+        <span className="flex items-center gap-2">
+          {showDelta && items.length > 0 && (
+            <span className="text-[10px] text-muted/80" title={firstStamp ? `较 ${firstStamp} 净变化（亿元）` : "区间变化（亿元）"}>
+              变化
+            </span>
+          )}
+          {items.length > 0 && (
+            <span className={`num text-[10px] ${tone === "in" ? "text-up/85" : "text-down/85"}`} title="当前列合计">
+              合 {yiText(sumYi)}
+            </span>
+          )}
+        </span>
+      </div>
+      {items.length === 0 ? (
+        <p className="px-2 py-2 text-[11px] text-muted">暂无</p>
+      ) : (
+        <ul>
+          {items.map((item, idx) => {
+            const color = colorMap.get(item.code) || "#e7eee0"
+            const ratio = maxAbs > 0 && item.net_yi != null ? Math.min(100, (Math.abs(item.net_yi) / maxAbs) * 100) : 0
+            const isPinned = pinnedCode === item.code
+            const isActive = activeCode === item.code
+            const dimmed = Boolean(activeCode && !isActive)
+            const diff = showDelta ? seriesDelta(item) : null
+            return (
+              <li key={item.code} className="border-b border-line/35 last:border-b-0">
+                <button
+                  type="button"
+                  className={`relative flex w-full min-w-0 items-center gap-1.5 overflow-hidden px-1.5 ${
+                    showDelta ? "py-1" : "py-[3px]"
+                  } text-left text-[11px] leading-4 transition-colors ${
+                    isPinned
+                      ? "bg-panel-2 ring-1 ring-inset ring-gold/50"
+                      : isActive
+                        ? "bg-panel-2/80"
+                        : "hover:bg-panel-2/60"
+                  } ${dimmed ? "opacity-55" : ""}`}
+                  onMouseEnter={() => onHover(item.code)}
+                  onMouseLeave={() => onHover(null)}
+                  onClick={() => onTogglePin(item.code)}
+                  title={`${item.name}：主力净流入 ${yiText(item.net_yi)}（点击锁定/取消高亮曲线）`}
+                >
+                  {/* Proportional horizontal magnitude bar */}
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-y-0 left-0 ${
+                      tone === "in" ? "bg-up/14" : "bg-down/14"
+                    }`}
+                    style={{ width: `${ratio.toFixed(1)}%` }}
+                  />
+                  <span className="num relative w-3.5 shrink-0 text-right text-[10px] text-muted/80">{idx + 1}</span>
+                  <span
+                    className="relative h-2 w-2 shrink-0 rounded-full"
+                    style={{ background: color }}
+                  />
+                  <span className="relative min-w-0 flex-1 truncate text-paper">{item.name}</span>
+                  {showDelta && diff && (
+                    <span
+                      className={`num relative w-11 shrink-0 text-right text-[10px] ${toneClass(diff.delta)}`}
+                      title={firstStamp ? `较 ${firstStamp} 变化` : "较首点变化"}
+                    >
+                      {yiText(diff.delta, false)}
+                    </span>
+                  )}
+                  <span className={`num relative shrink-0 font-medium ${toneClass(item.net_yi)}`}>
+                    {yiText(item.net_yi)}
+                  </span>
+                </button>
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>
+  )
+}
+
+export function FlowChart({
+  slots,
+  minutes,
+  series,
+  emptyReason,
+  kindLabel,
+  lastOk,
+  sideFilter,
+  onSideFilter,
+  expanded = false,
+  onCloseExpanded,
+}: {
+  slots: string[]
+  minutes: string[]
+  series: FlowSeries[]
+  emptyReason?: string | null
+  kindLabel?: string
+  lastOk?: string | null
+  sideFilter: FlowSideFilter
+  onSideFilter?: (next: FlowSideFilter) => void
+  expanded?: boolean
+  onCloseExpanded?: () => void
+}) {
+  const [xModePref, setXModePref] = useState<XAxisMode>("auto")
+  const [pinnedCode, setPinnedCode] = useState<string | null>(null)
+  const [hoveredCode, setHoveredCode] = useState<string | null>(null)
+
+  const inflow = useMemo(() => series.filter((item) => item.side === "in"), [series])
+  const outflow = useMemo(() => series.filter((item) => item.side === "out"), [series])
+
+  const colorMap = useMemo(() => {
+    const map = new Map<string, string>()
+    inflow.forEach((item, idx) => map.set(item.code, INFLOW_COLORS[idx % INFLOW_COLORS.length]))
+    outflow.forEach((item, idx) => map.set(item.code, OUTFLOW_COLORS[idx % OUTFLOW_COLORS.length]))
+    return map
+  }, [inflow, outflow])
+
+  const visibleSeries = useMemo(() => {
+    if (sideFilter === "in") return inflow
+    if (sideFilter === "out") return outflow
+    return series
+  }, [series, inflow, outflow, sideFilter])
+
+  // Clear pin if the pinned plate drops out of the current list.
+  const validPinned = pinnedCode && visibleSeries.some((item) => item.code === pinnedCode) ? pinnedCode : null
+  const validHovered = hoveredCode && visibleSeries.some((item) => item.code === hoveredCode) ? hoveredCode : null
+  const activeCode = validHovered ?? validPinned
+  const activeItem = activeCode ? visibleSeries.find((item) => item.code === activeCode) || null : null
+  const activeDelta = activeItem ? seriesDelta(activeItem) : null
+
+  const effectiveXMode: "zoom" | "full" =
+    xModePref === "auto" ? (minutes.length >= 2 && minutes.length < 20 ? "zoom" : "full") : xModePref
+
+  const maxInAbs = useMemo(() => {
+    const absValues = inflow.map((item) => Math.abs(item.net_yi ?? 0))
+    return absValues.length ? Math.max(...absValues) : 0
+  }, [inflow])
+  const maxOutAbs = useMemo(() => {
+    const absValues = outflow.map((item) => Math.abs(item.net_yi ?? 0))
+    return absValues.length ? Math.max(...absValues) : 0
+  }, [outflow])
+
+  const firstStamp = minutes[0]
+  const lastStamp = minutes[minutes.length - 1]
+
+  const togglePin = (code: string) => {
+    setPinnedCode((prev) => (prev === code ? null : code))
+  }
+
+  useEffect(() => {
+    if (!expanded || !onCloseExpanded) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCloseExpanded()
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [expanded, onCloseExpanded])
+
+  const renderBody = (isExpanded: boolean) => {
+    if (series.length === 0) {
+      return (
+        <div className="flex flex-1 flex-col items-center justify-center px-4 py-6 text-center">
+          <p className="max-w-md text-[12px] leading-5 text-muted">{emptyReason || "暂无分时曲线"}</p>
+        </div>
+      )
+    }
+
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        {/* Chart header strip: scale toggle + active focus readout */}
+        <div className="flex shrink-0 items-center gap-1.5 px-2 pb-0.5 text-[11px]">
+          <span className="text-[10px] text-muted">单位：亿元</span>
+          {activeItem ? (
+            <span className="flex min-w-0 items-center gap-1 rounded bg-ink/80 px-1.5 py-0.5 text-[11px]">
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ background: colorMap.get(activeItem.code) || "#e7eee0" }}
+              />
+              <span className="truncate text-paper">{activeItem.name}</span>
+              <span className={`num shrink-0 ${toneClass(activeItem.net_yi)}`}>{yiText(activeItem.net_yi)}</span>
+              {activeDelta && firstStamp && (
+                <span className={`num hidden shrink-0 text-[10px] sm:inline ${toneClass(activeDelta.delta)}`}>
+                  (较{minutes[activeDelta.firstIndex]} {yiText(activeDelta.delta)})
+                </span>
+              )}
+              {validPinned && (
+                <button
+                  type="button"
+                  className="ml-0.5 text-[10px] text-gold hover:underline"
+                  onClick={() => setPinnedCode(null)}
+                >
+                  取消
+                </button>
+              )}
+            </span>
+          ) : (
+            <span className="truncate text-[10px] text-muted/80">
+              {minutes.length > 0 ? `已采 ${minutes.length} 点（${firstStamp}${lastStamp && lastStamp !== firstStamp ? `–${lastStamp}` : ""}）· 悬停或点击板块高亮` : ""}
+            </span>
+          )}
+          <div className="ml-auto flex shrink-0 items-center gap-0.5 rounded bg-ink/70 p-0.5 text-[10px]">
+            <button
+              type="button"
+              className={`rounded px-1.5 py-0.5 ${effectiveXMode === "zoom" ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
+              onClick={() => setXModePref("zoom")}
+              title="按已采集时间区间铺满横轴"
+            >
+              聚焦
+            </button>
+            <button
+              type="button"
+              className={`rounded px-1.5 py-0.5 ${effectiveXMode === "full" ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
+              onClick={() => setXModePref("full")}
+              title="按全天 09:30–15:00 交易时间铺开"
+            >
+              全天
+            </button>
+          </div>
+        </div>
+
+        {/* Crisp responsive SVG trend chart */}
+        <div className="shrink-0 px-1.5">
+          <FlowCanvas
+            slots={slots}
+            minutes={minutes}
+            visibleSeries={visibleSeries}
+            colorMap={colorMap}
+            sideFilter={sideFilter}
+            xMode={effectiveXMode}
+            activeCode={activeCode}
+            pinnedCode={validPinned}
+            expanded={isExpanded}
+            onHoverCode={setHoveredCode}
+            onTogglePin={togglePin}
+          />
+        </div>
+
+        {/* Ranked inflow / outflow comparison lists */}
+        <div
+          className={`scroll mt-0.5 min-h-0 flex-1 overflow-auto border-t border-line/80 ${
+            sideFilter === "all" ? "grid grid-cols-2 divide-x divide-line/70" : "block"
+          }`}
+        >
+          {(sideFilter === "all" || sideFilter === "in") && (
+            <FlowRankList
+              title="主力净流入"
+              tone="in"
+              items={inflow}
+              maxAbs={maxInAbs}
+              colorMap={colorMap}
+              activeCode={activeCode}
+              pinnedCode={validPinned}
+              showDelta={isExpanded || sideFilter !== "all"}
+              firstStamp={firstStamp}
+              onHover={setHoveredCode}
+              onTogglePin={togglePin}
+            />
+          )}
+          {(sideFilter === "all" || sideFilter === "out") && (
+            <FlowRankList
+              title="主力净流出"
+              tone="out"
+              items={outflow}
+              maxAbs={maxOutAbs}
+              colorMap={colorMap}
+              activeCode={activeCode}
+              pinnedCode={validPinned}
+              showDelta={isExpanded || sideFilter !== "all"}
+              firstStamp={firstStamp}
+              onHover={setHoveredCode}
+              onTogglePin={togglePin}
+            />
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <>
+      {renderBody(false)}
+      {expanded &&
+        onCloseExpanded &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-5"
+            onClick={onCloseExpanded}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="板块主力资金分时大图"
+              className="flex h-[86vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-[14px] font-medium text-paper">
+                    板块主力净流入趋势{kindLabel ? ` · ${kindLabel}` : ""}
+                  </h2>
+                  {lastOk && <span className="num text-[11px] text-muted">更新 {lastOk.slice(11, 16)}</span>}
+                  {onSideFilter && (
+                    <div className="ml-2 flex items-center gap-1">
+                      {([
+                        ["all", "全部"],
+                        ["in", "净流入"],
+                        ["out", "净流出"],
+                      ] as const).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className={`rounded px-2 py-0.5 text-[11px] ${
+                            sideFilter === id
+                              ? id === "in"
+                                ? "bg-up/20 text-up"
+                                : id === "out"
+                                  ? "bg-down/20 text-down"
+                                  : "bg-panel-2 text-paper"
+                              : "text-muted hover:text-paper"
+                          }`}
+                          onClick={() => onSideFilter(id)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="rounded border border-line px-2.5 py-1 text-[12px] text-paper hover:bg-panel-2"
+                  onClick={onCloseExpanded}
+                >
+                  关闭
+                </button>
+              </div>
+              <div className="flex min-h-0 flex-1 flex-col pt-2">{renderBody(true)}</div>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
   )
 }

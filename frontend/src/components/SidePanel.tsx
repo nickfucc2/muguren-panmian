@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
 import type { BoardLadder, Flow, Hot, HotColumn, HotConcept, HotItem, HotMerged, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
-import { FlowChart } from "./FlowChart"
+import { FlowChart, type FlowSideFilter } from "./FlowChart"
+import { HeaderNote } from "./HeaderNote"
 import { ScoreMark } from "./ScoreMark"
 
 const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "热榜"] as const
@@ -242,6 +243,8 @@ export function SidePanel({
   const [unusualScope, setUnusualScope] = useState<"market" | "board">("market")
   const [flowError, setFlowError] = useState("")
   const [flowKind, setFlowKind] = useState<"industry" | "concept">("industry")
+  const [flowSide, setFlowSide] = useState<FlowSideFilter>("all")
+  const [flowExpanded, setFlowExpanded] = useState(false)
 
   const heavy = session?.polls.heavy
   const phase = session?.phase
@@ -537,7 +540,7 @@ export function SidePanel({
         )}
         {tab === "资金" && (
           <div className="flex min-h-0 flex-1 flex-col">
-            <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 py-1 text-[12px]">
+            <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line/60 px-2 py-1 text-[12px]">
               {([
                 ["industry", "行业"],
                 ["concept", "概念"],
@@ -545,19 +548,64 @@ export function SidePanel({
                 <button
                   key={id}
                   type="button"
-                  className={`rounded px-2 py-0.5 ${flowKind === id ? "bg-ink text-paper" : "text-muted"}`}
+                  className={`rounded px-2 py-0.5 ${flowKind === id ? "bg-ink text-paper" : "text-muted hover:text-paper"}`}
                   onClick={() => setFlowKind(id)}
                 >
                   {label}
                 </button>
               ))}
-              <span className="ml-auto text-[11px] text-muted">主力净流入 · 亿元</span>
+              <span className="mx-0.5 h-3 w-px bg-line" aria-hidden="true" />
+              {([
+                ["all", "全部"],
+                ["in", "净流入"],
+                ["out", "净流出"],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`rounded px-1.5 py-0.5 text-[11px] ${
+                    flowSide === id
+                      ? id === "in"
+                        ? "bg-up/20 text-up"
+                        : id === "out"
+                          ? "bg-down/20 text-down"
+                          : "bg-panel-2 text-paper"
+                      : "text-muted hover:text-paper"
+                  }`}
+                  onClick={() => setFlowSide(id)}
+                >
+                  {label}
+                </button>
+              ))}
+              <div className="ml-auto flex items-center gap-1">
+                <HeaderNote
+                  lines={[
+                    { text: flow?.note || "财联社主力净流入（超大单+大单）；分时由本站每分钟采集财联社快照生成" },
+                    ...(flow?.policy ? [{ text: flow.policy, tone: "yellow" as const }] : []),
+                    ...(flow?.last_ok ? [{ text: `最近成功采集：${flow.last_ok}`, tone: "blue" as const }] : []),
+                  ]}
+                >
+                  <button
+                    type="button"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-[11px] text-muted hover:bg-panel-2 hover:text-paper"
+                    aria-label="资金口径说明"
+                  >
+                    ?
+                  </button>
+                </HeaderNote>
+                {flow && (flow.series?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="rounded border border-line/80 px-1.5 py-0.5 text-[11px] text-muted hover:bg-panel-2 hover:text-paper"
+                    onClick={() => setFlowExpanded(true)}
+                    title="放大查看板块资金分时图与完整明细"
+                  >
+                    大图
+                  </button>
+                )}
+              </div>
             </div>
-            {flowError && <p className="shrink-0 px-3 text-[12px] text-up">{flowError}</p>}
-            <p className="shrink-0 px-3 text-[11px] leading-4 text-muted">
-              {flow?.note || "财联社主力净流入（超大单+大单）；分时由本站每分钟采集财联社快照生成"}
-            </p>
-            {flow?.policy && <p className="shrink-0 px-3 text-[11px] leading-4 text-muted">{flow.policy}</p>}
+            {flowError && <p className="shrink-0 px-3 py-1 text-[12px] text-up">{flowError}</p>}
             {!flow && !flowError && <p className="px-3 py-4 text-sm text-muted">加载中</p>}
             {flow && (
               <FlowChart
@@ -565,6 +613,12 @@ export function SidePanel({
                 minutes={flow.minutes || []}
                 series={flow.series || []}
                 emptyReason={flow.empty_reason}
+                kindLabel={flowKind === "industry" ? "行业" : "概念"}
+                lastOk={flow.last_ok}
+                sideFilter={flowSide}
+                onSideFilter={setFlowSide}
+                expanded={flowExpanded}
+                onCloseExpanded={() => setFlowExpanded(false)}
               />
             )}
           </div>
