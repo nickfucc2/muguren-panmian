@@ -41,9 +41,18 @@ function yiText(value: number | null | undefined, withUnit = true): string {
 function tickText(value: number): string {
   if (Math.abs(value) < 0.005) return "0"
   const abs = Math.abs(value)
-  const digits = abs >= 10 ? 0 : 1
+  const digits = abs >= 10 || Math.abs(value - Math.round(value)) < 0.01 ? 0 : 1
   const sign = value > 0 ? "+" : ""
   return `${sign}${value.toFixed(digits)}`
+}
+
+function niceStep(range: number, targetSteps: number): number {
+  const rough = range / Math.max(targetSteps, 1)
+  if (rough <= 0 || !Number.isFinite(rough)) return 1
+  const power = Math.pow(10, Math.floor(Math.log10(rough)))
+  const norm = rough / power
+  const mult = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10
+  return mult * power
 }
 
 function seriesDelta(item: FlowSeries): { delta: number; firstIndex: number; lastIndex: number } | null {
@@ -62,26 +71,43 @@ function seriesDelta(item: FlowSeries): { delta: number; firstIndex: number; las
   return { delta: last - first, firstIndex, lastIndex }
 }
 
-function niceBounds(values: number[]): { yMin: number; yMax: number; ticks: number[] } {
+function niceBounds(values: number[], expanded: boolean): { yMin: number; yMax: number; ticks: number[] } {
   if (!values.length) {
     return { yMin: -1, yMax: 1, ticks: [1, 0, -1] }
   }
   const rawMin = Math.min(0, ...values)
   const rawMax = Math.max(0, ...values)
   const span = rawMax - rawMin || 1
-  const yMin = rawMin < 0 ? rawMin - span * 0.1 : 0
-  const yMax = rawMax > 0 ? rawMax + span * 0.1 : 0
+  const step = niceStep(span, expanded ? 4 : 3)
+  const yMax = rawMax > 0 ? Math.ceil((rawMax + span * 0.04) / step) * step : 0
+  const yMin = rawMin < 0 ? Math.floor((rawMin - span * 0.04) / step) * step : 0
   const finalMin = yMin === yMax ? -1 : yMin
   const finalMax = yMin === yMax ? 1 : yMax
+
   const ticks: number[] = []
-  if (finalMax > 0) {
-    ticks.push(finalMax)
-    if (finalMin === 0) ticks.push(finalMax / 2)
+  for (let v = finalMax; v > step * 0.25; v -= step) {
+    ticks.push(Number(v.toFixed(4)))
+    if (ticks.length > 6) break
   }
   ticks.push(0)
-  if (finalMin < 0) {
-    if (finalMax === 0) ticks.push(finalMin / 2)
-    ticks.push(finalMin)
+  for (let v = -step; v >= finalMin - step * 0.25; v -= step) {
+    ticks.push(Number(v.toFixed(4)))
+    if (ticks.length > 10) break
+  }
+  // Keep compact view crisp (at most 4 ticks including 0).
+  if (!expanded && ticks.length > 4) {
+    const compact: number[] = []
+    if (finalMax > 0) compact.push(finalMax)
+    compact.push(0)
+    if (finalMin < 0) {
+      if (finalMax === 0 && Math.abs(finalMin) >= step * 2) {
+        compact.push(Number((finalMin / 2).toFixed(4)))
+      }
+      compact.push(finalMin)
+    } else if (finalMax >= step * 2) {
+      compact.splice(1, 0, Number((finalMax / 2).toFixed(4)))
+    }
+    return { yMin: finalMin, yMax: finalMax, ticks: compact }
   }
   return { yMin: finalMin, yMax: finalMax, ticks }
 }
@@ -129,8 +155,8 @@ function FlowCanvas({
     return () => ro.disconnect()
   }, [])
 
-  const height = expanded ? 300 : 116
-  const pad = { l: 38, r: expanded ? 92 : 12, t: 10, b: 18 }
+  const height = expanded ? 290 : 114
+  const pad = { l: 42, r: expanded ? 92 : 12, t: 10, b: 18 }
   const width = Math.max(boxWidth, 240)
   const innerW = Math.max(width - pad.l - pad.r, 80)
   const innerH = Math.max(height - pad.t - pad.b, 50)
@@ -146,7 +172,7 @@ function FlowCanvas({
     () => visibleSeries.flatMap((item) => item.values.filter((v): v is number => v != null)),
     [visibleSeries],
   )
-  const { yMin, yMax, ticks } = useMemo(() => niceBounds(allValues), [allValues])
+  const { yMin, yMax, ticks } = useMemo(() => niceBounds(allValues, expanded), [allValues, expanded])
   const ySpan = yMax - yMin || 1
 
   const xOf = useCallback(
@@ -198,7 +224,6 @@ function FlowCanvas({
     return set
   }, [visibleSeries, sideFilter, expanded])
 
-  // Put highlighted/featured lines on top so they are never buried behind background curves.
   const orderedSeries = useMemo(() => {
     const rank = (item: FlowSeries) => {
       if (item.code === activeCode) return 3
@@ -226,7 +251,6 @@ function FlowCanvas({
     return paths
   }
 
-  // Right-edge labels in expanded modal with simple vertical de-overlap.
   const endLabels = useMemo(() => {
     if (!expanded || !minutes.length) return []
     const candidates: { code: string; name: string; color: string; x: number; y: number; active: boolean }[] = []
@@ -248,13 +272,13 @@ function FlowCanvas({
         code: item.code,
         name: item.name,
         color: colorMap.get(item.code) || "#e7eee0",
-        x: xOf(stamp) + 5,
+        x: xOf(stamp) + 6,
         y: yOf(v),
         active: item.code === activeCode,
       })
     }
     candidates.sort((a, b) => a.y - b.y)
-    const minGap = 15
+    const minGap = 16
     const minY = pad.t + 6
     if (candidates[0] && candidates[0].y < minY) candidates[0].y = minY
     for (let i = 1; i < candidates.length; i += 1) {
@@ -353,7 +377,7 @@ function FlowCanvas({
             y={pad.t}
             width={innerW}
             height={Math.max(0, Math.min(zeroY, height - pad.b) - pad.t)}
-            fill="rgba(239, 77, 77, 0.035)"
+            fill="rgba(239, 77, 77, 0.032)"
           />
         )}
         {zeroY < height - pad.b && (
@@ -362,11 +386,11 @@ function FlowCanvas({
             y={Math.max(pad.t, zeroY)}
             width={innerW}
             height={Math.max(0, height - pad.b - Math.max(pad.t, zeroY))}
-            fill="rgba(31, 169, 113, 0.035)"
+            fill="rgba(31, 169, 113, 0.032)"
           />
         )}
 
-        {/* Horizontal gridlines & Y ticks */}
+        {/* Horizontal gridlines & nice Y ticks */}
         {ticks.map((tick, idx) => {
           const y = yOf(tick)
           const isZero = Math.abs(tick) < 0.005
@@ -382,7 +406,7 @@ function FlowCanvas({
                 strokeDasharray={isZero ? undefined : "2 3"}
               />
               <text
-                x={pad.l - 5}
+                x={pad.l - 6}
                 y={y + 3}
                 textAnchor="end"
                 fill={isZero ? "#c7d3be" : "#889680"}
@@ -431,7 +455,7 @@ function FlowCanvas({
           const color = colorMap.get(item.code) || "#e7eee0"
           const isActive = item.code === activeCode
           const isFeatured = featuredCodes.has(item.code)
-          const opacity = activeCode ? (isActive ? 1 : 0.14) : isFeatured ? 0.92 : 0.26
+          const opacity = activeCode ? (isActive ? 1 : 0.14) : isFeatured ? 0.92 : 0.25
           const strokeWidth = activeCode ? (isActive ? 2.3 : 1) : isFeatured ? 1.65 : 1
           return (
             <g
@@ -457,7 +481,7 @@ function FlowCanvas({
           )
         })}
 
-        {/* End dots (or single-point dots) */}
+        {/* End dots */}
         {orderedSeries.map((item) => {
           let lastIdx = -1
           for (let i = item.values.length - 1; i >= 0; i -= 1) {
@@ -493,7 +517,7 @@ function FlowCanvas({
         {endLabels.map((lbl) => (
           <text
             key={`${lbl.code}-lbl`}
-            x={Math.min(lbl.x, width - pad.r + 4)}
+            x={Math.min(lbl.x, width - pad.r + 6)}
             y={lbl.y + 3}
             fill={lbl.color}
             fontSize="10"
@@ -538,23 +562,26 @@ function FlowCanvas({
       {/* Floating crosshair tooltip */}
       {tooltipData && tooltipData.picked.length > 0 && (
         <div
-          className="pointer-events-none absolute top-1.5 z-20 min-w-[144px] rounded border border-line bg-ink/95 px-2 py-1.5 shadow-lg backdrop-blur-xs"
+          className="pointer-events-none absolute top-1.5 z-20 min-w-[152px] rounded-md border border-line bg-ink/95 px-2.5 py-1.5 shadow-xl backdrop-blur-xs"
           style={
             placeTooltipLeft
               ? { right: Math.max(width - tooltipData.x + 10, 8) }
-              : { left: Math.min(tooltipData.x + 10, Math.max(8, width - 160)) }
+              : { left: Math.min(tooltipData.x + 10, Math.max(8, width - 168)) }
           }
         >
           <div className="mb-1 flex items-center justify-between gap-2 border-b border-line/70 pb-0.5 text-[10px] text-muted">
-            <span className="num text-gold">{tooltipData.stamp}</span>
+            <span className="num font-medium text-gold">{tooltipData.stamp}</span>
             <span>{pinnedCode ? "已锁定" : "主力净流入"}</span>
           </div>
           <ul className="space-y-0.5">
             {tooltipData.picked.map((row) => (
-              <li key={row.code} className="flex items-center gap-1.5 text-[11px] leading-4">
-                <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: row.color }} />
-                <span className="max-w-[84px] truncate text-paper">{row.name}</span>
-                <span className={`num ml-auto shrink-0 ${toneClass(row.value)}`}>{yiText(row.value)}</span>
+              <li
+                key={row.code}
+                className="grid grid-cols-[0.5rem_minmax(0,1fr)_4.6rem] items-center gap-x-1.5 text-[11px] leading-4"
+              >
+                <span className="h-1.5 w-1.5 rounded-full" style={{ background: row.color }} />
+                <span className="truncate text-paper">{row.name}</span>
+                <span className={`num text-right ${toneClass(row.value)}`}>{yiText(row.value)}</span>
               </li>
             ))}
           </ul>
@@ -573,6 +600,7 @@ function FlowRankList({
   activeCode,
   pinnedCode,
   showDelta,
+  expanded,
   firstStamp,
   onHover,
   onTogglePin,
@@ -585,33 +613,63 @@ function FlowRankList({
   activeCode: string | null
   pinnedCode: string | null
   showDelta: boolean
+  expanded: boolean
   firstStamp?: string
   onHover: (code: string | null) => void
   onTogglePin: (code: string) => void
 }) {
   const sumYi = items.reduce((acc, item) => acc + (item.net_yi ?? 0), 0)
+  // Strict shared CSS grid template so headers and every row align pixel-perfectly across both panes.
+  const gridCols = showDelta
+    ? "grid-cols-[1.25rem_0.5rem_minmax(0,1fr)_3.75rem_5.25rem] gap-x-2"
+    : "grid-cols-[1.15rem_0.45rem_minmax(0,1fr)_4.75rem] gap-x-1.5"
+  const padX = expanded ? "px-3.5" : "px-2"
+  const rowPy = expanded ? "py-1.5" : showDelta ? "py-1" : "py-[3px]"
+
   return (
     <div className="min-w-0">
-      <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-line/80 bg-panel px-1.5 py-0.5 text-[11px]">
-        <span className={tone === "in" ? "font-medium text-up" : "font-medium text-down"}>
-          {title}
-          <span className="num ml-1 text-[10px] font-normal text-muted">({items.length})</span>
-        </span>
-        <span className="flex items-center gap-2">
+      <div
+        className={`sticky top-0 z-10 grid ${gridCols} items-center border-b border-line/80 bg-panel ${padX} py-1 text-[11px]`}
+      >
+        <div className="col-span-3 flex min-w-0 items-center gap-1.5">
+          <span
+            className={`h-2.5 w-0.5 shrink-0 rounded-full ${tone === "in" ? "bg-up" : "bg-down"}`}
+            aria-hidden="true"
+          />
+          <span className={`shrink-0 font-medium ${tone === "in" ? "text-up" : "text-down"}`}>{title}</span>
+          <span className="num shrink-0 text-[10px] text-muted">{items.length}</span>
           {showDelta && items.length > 0 && (
-            <span className="text-[10px] text-muted/80" title={firstStamp ? `较 ${firstStamp} 净变化（亿元）` : "区间变化（亿元）"}>
-              变化
-            </span>
-          )}
-          {items.length > 0 && (
-            <span className={`num text-[10px] ${tone === "in" ? "text-up/85" : "text-down/85"}`} title="当前列合计">
+            <span
+              className={`num ml-1 truncate rounded px-1.5 py-px text-[10px] ${
+                tone === "in" ? "bg-up/10 text-up/90" : "bg-down/10 text-down/90"
+              }`}
+              title="当前列合计"
+            >
               合 {yiText(sumYi)}
             </span>
           )}
-        </span>
+        </div>
+        {showDelta ? (
+          <>
+            <span
+              className="text-right text-[10px] text-muted/85"
+              title={firstStamp ? `较 ${firstStamp} 净变化（亿元）` : "区间变化（亿元）"}
+            >
+              变化
+            </span>
+            <span className="text-right text-[10px] text-muted/85">净额</span>
+          </>
+        ) : (
+          <span
+            className={`num text-right text-[10px] ${tone === "in" ? "text-up/85" : "text-down/85"}`}
+            title="当前列合计"
+          >
+            {items.length > 0 ? yiText(sumYi) : "—"}
+          </span>
+        )}
       </div>
       {items.length === 0 ? (
-        <p className="px-2 py-2 text-[11px] text-muted">暂无</p>
+        <p className={`${padX} py-3 text-[11px] text-muted`}>暂无</p>
       ) : (
         <ul>
           {items.map((item, idx) => {
@@ -622,46 +680,44 @@ function FlowRankList({
             const dimmed = Boolean(activeCode && !isActive)
             const diff = showDelta ? seriesDelta(item) : null
             return (
-              <li key={item.code} className="border-b border-line/35 last:border-b-0">
+              <li key={item.code} className="border-b border-line/30 last:border-b-0">
                 <button
                   type="button"
-                  className={`relative flex w-full min-w-0 items-center gap-1.5 overflow-hidden px-1.5 ${
-                    showDelta ? "py-1" : "py-[3px]"
-                  } text-left text-[11px] leading-4 transition-colors ${
+                  className={`relative grid w-full min-w-0 ${gridCols} items-center overflow-hidden ${padX} ${rowPy} text-left text-[11px] leading-4 transition-colors duration-150 ${
                     isPinned
-                      ? "bg-panel-2 ring-1 ring-inset ring-gold/50"
+                      ? "bg-panel-2 ring-1 ring-inset ring-gold/55"
                       : isActive
-                        ? "bg-panel-2/80"
-                        : "hover:bg-panel-2/60"
-                  } ${dimmed ? "opacity-55" : ""}`}
+                        ? "bg-panel-2/85"
+                        : "hover:bg-panel-2/55"
+                  } ${dimmed ? "opacity-50" : ""}`}
                   onMouseEnter={() => onHover(item.code)}
                   onMouseLeave={() => onHover(null)}
                   onClick={() => onTogglePin(item.code)}
                   title={`${item.name}：主力净流入 ${yiText(item.net_yi)}（点击锁定/取消高亮曲线）`}
                 >
-                  {/* Proportional horizontal magnitude bar */}
+                  {/* Proportional horizontal magnitude bar with soft gradient */}
                   <span
                     aria-hidden="true"
-                    className={`pointer-events-none absolute inset-y-0 left-0 ${
-                      tone === "in" ? "bg-up/14" : "bg-down/14"
+                    className={`pointer-events-none absolute inset-y-[1px] left-0 rounded-r-xs bg-gradient-to-r ${
+                      tone === "in" ? "from-up/18 to-up/6" : "from-down/18 to-down/6"
                     }`}
                     style={{ width: `${ratio.toFixed(1)}%` }}
                   />
-                  <span className="num relative w-3.5 shrink-0 text-right text-[10px] text-muted/80">{idx + 1}</span>
+                  <span className="num relative text-right text-[10px] text-muted/75">{idx + 1}</span>
                   <span
-                    className="relative h-2 w-2 shrink-0 rounded-full"
+                    className="relative mx-auto h-2 w-2 rounded-full"
                     style={{ background: color }}
                   />
-                  <span className="relative min-w-0 flex-1 truncate text-paper">{item.name}</span>
-                  {showDelta && diff && (
+                  <span className="relative truncate text-paper">{item.name}</span>
+                  {showDelta && (
                     <span
-                      className={`num relative w-11 shrink-0 text-right text-[10px] ${toneClass(diff.delta)}`}
+                      className={`num relative text-right text-[10px] ${diff ? toneClass(diff.delta) : "text-muted/60"}`}
                       title={firstStamp ? `较 ${firstStamp} 变化` : "较首点变化"}
                     >
-                      {yiText(diff.delta, false)}
+                      {diff ? yiText(diff.delta, false) : "—"}
                     </span>
                   )}
-                  <span className={`num relative shrink-0 font-medium ${toneClass(item.net_yi)}`}>
+                  <span className={`num relative text-right font-medium ${toneClass(item.net_yi)}`}>
                     {yiText(item.net_yi)}
                   </span>
                 </button>
@@ -717,7 +773,6 @@ export function FlowChart({
     return series
   }, [series, inflow, outflow, sideFilter])
 
-  // Clear pin if the pinned plate drops out of the current list.
   const validPinned = pinnedCode && visibleSeries.some((item) => item.code === pinnedCode) ? pinnedCode : null
   const validHovered = hoveredCode && visibleSeries.some((item) => item.code === hoveredCode) ? hoveredCode : null
   const activeCode = validHovered ?? validPinned
@@ -761,22 +816,24 @@ export function FlowChart({
       )
     }
 
+    const padX = isExpanded ? "px-4" : "px-2"
+
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         {/* Chart header strip: scale toggle + active focus readout */}
-        <div className="flex shrink-0 items-center gap-1.5 px-2 pb-0.5 text-[11px]">
-          <span className="text-[10px] text-muted">单位：亿元</span>
+        <div className={`flex shrink-0 items-center gap-2 ${padX} pb-1 pt-1 text-[11px]`}>
+          <span className="shrink-0 text-[10px] text-muted">单位：亿元</span>
           {activeItem ? (
-            <span className="flex min-w-0 items-center gap-1 rounded bg-ink/80 px-1.5 py-0.5 text-[11px]">
+            <span className="flex min-w-0 items-center gap-1.5 rounded bg-ink/85 px-2 py-0.5 text-[11px] ring-1 ring-line/70">
               <span
                 className="h-1.5 w-1.5 shrink-0 rounded-full"
                 style={{ background: colorMap.get(activeItem.code) || "#e7eee0" }}
               />
               <span className="truncate text-paper">{activeItem.name}</span>
-              <span className={`num shrink-0 ${toneClass(activeItem.net_yi)}`}>{yiText(activeItem.net_yi)}</span>
+              <span className={`num shrink-0 font-medium ${toneClass(activeItem.net_yi)}`}>{yiText(activeItem.net_yi)}</span>
               {activeDelta && firstStamp && (
                 <span className={`num hidden shrink-0 text-[10px] sm:inline ${toneClass(activeDelta.delta)}`}>
-                  (较{minutes[activeDelta.firstIndex]} {yiText(activeDelta.delta)})
+                  较{minutes[activeDelta.firstIndex]} {yiText(activeDelta.delta)}
                 </span>
               )}
               {validPinned && (
@@ -791,13 +848,15 @@ export function FlowChart({
             </span>
           ) : (
             <span className="truncate text-[10px] text-muted/80">
-              {minutes.length > 0 ? `已采 ${minutes.length} 点（${firstStamp}${lastStamp && lastStamp !== firstStamp ? `–${lastStamp}` : ""}）· 悬停或点击板块高亮` : ""}
+              {minutes.length > 0
+                ? `已采 ${minutes.length} 点（${firstStamp}${lastStamp && lastStamp !== firstStamp ? `–${lastStamp}` : ""}）· 悬停或点击高亮`
+                : ""}
             </span>
           )}
-          <div className="ml-auto flex shrink-0 items-center gap-0.5 rounded bg-ink/70 p-0.5 text-[10px]">
+          <div className="ml-auto flex shrink-0 items-center gap-0.5 rounded bg-ink/75 p-0.5 text-[10px] ring-1 ring-line/50">
             <button
               type="button"
-              className={`rounded px-1.5 py-0.5 ${effectiveXMode === "zoom" ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
+              className={`rounded px-1.5 py-0.5 transition-colors ${effectiveXMode === "zoom" ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
               onClick={() => setXModePref("zoom")}
               title="按已采集时间区间铺满横轴"
             >
@@ -805,7 +864,7 @@ export function FlowChart({
             </button>
             <button
               type="button"
-              className={`rounded px-1.5 py-0.5 ${effectiveXMode === "full" ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
+              className={`rounded px-1.5 py-0.5 transition-colors ${effectiveXMode === "full" ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
               onClick={() => setXModePref("full")}
               title="按全天 09:30–15:00 交易时间铺开"
             >
@@ -815,26 +874,28 @@ export function FlowChart({
         </div>
 
         {/* Crisp responsive SVG trend chart */}
-        <div className="shrink-0 px-1.5">
-          <FlowCanvas
-            slots={slots}
-            minutes={minutes}
-            visibleSeries={visibleSeries}
-            colorMap={colorMap}
-            sideFilter={sideFilter}
-            xMode={effectiveXMode}
-            activeCode={activeCode}
-            pinnedCode={validPinned}
-            expanded={isExpanded}
-            onHoverCode={setHoveredCode}
-            onTogglePin={togglePin}
-          />
+        <div className={`shrink-0 ${padX}`}>
+          <div className={isExpanded ? "rounded-lg border border-line/65 bg-ink/40 px-1 py-1" : "rounded border border-line/45 bg-ink/30"}>
+            <FlowCanvas
+              slots={slots}
+              minutes={minutes}
+              visibleSeries={visibleSeries}
+              colorMap={colorMap}
+              sideFilter={sideFilter}
+              xMode={effectiveXMode}
+              activeCode={activeCode}
+              pinnedCode={validPinned}
+              expanded={isExpanded}
+              onHoverCode={setHoveredCode}
+              onTogglePin={togglePin}
+            />
+          </div>
         </div>
 
         {/* Ranked inflow / outflow comparison lists */}
         <div
-          className={`scroll mt-0.5 min-h-0 flex-1 overflow-auto border-t border-line/80 ${
-            sideFilter === "all" ? "grid grid-cols-2 divide-x divide-line/70" : "block"
+          className={`scroll mt-1.5 min-h-0 flex-1 overflow-auto border-t border-line/80 ${
+            sideFilter === "all" ? "grid grid-cols-2 divide-x divide-line/80" : "block"
           }`}
         >
           {(sideFilter === "all" || sideFilter === "in") && (
@@ -847,6 +908,7 @@ export function FlowChart({
               activeCode={activeCode}
               pinnedCode={validPinned}
               showDelta={isExpanded || sideFilter !== "all"}
+              expanded={isExpanded}
               firstStamp={firstStamp}
               onHover={setHoveredCode}
               onTogglePin={togglePin}
@@ -862,6 +924,7 @@ export function FlowChart({
               activeCode={activeCode}
               pinnedCode={validPinned}
               showDelta={isExpanded || sideFilter !== "all"}
+              expanded={isExpanded}
               firstStamp={firstStamp}
               onHover={setHoveredCode}
               onTogglePin={togglePin}
@@ -890,13 +953,13 @@ export function FlowChart({
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2.5">
                   <h2 className="text-[14px] font-medium text-paper">
                     板块主力净流入趋势{kindLabel ? ` · ${kindLabel}` : ""}
                   </h2>
                   {lastOk && <span className="num text-[11px] text-muted">更新 {lastOk.slice(11, 16)}</span>}
                   {onSideFilter && (
-                    <div className="ml-2 flex items-center gap-1">
+                    <div className="ml-1 flex items-center gap-1 rounded bg-ink/70 p-0.5 ring-1 ring-line/50">
                       {([
                         ["all", "全部"],
                         ["in", "净流入"],
@@ -905,7 +968,7 @@ export function FlowChart({
                         <button
                           key={id}
                           type="button"
-                          className={`rounded px-2 py-0.5 text-[11px] ${
+                          className={`rounded px-2 py-0.5 text-[11px] transition-colors ${
                             sideFilter === id
                               ? id === "in"
                                 ? "bg-up/20 text-up"
@@ -924,13 +987,13 @@ export function FlowChart({
                 </div>
                 <button
                   type="button"
-                  className="rounded border border-line px-2.5 py-1 text-[12px] text-paper hover:bg-panel-2"
+                  className="rounded border border-line px-2.5 py-1 text-[12px] text-paper transition-colors hover:bg-panel-2"
                   onClick={onCloseExpanded}
                 >
                   关闭
                 </button>
               </div>
-              <div className="flex min-h-0 flex-1 flex-col pt-2">{renderBody(true)}</div>
+              <div className="flex min-h-0 flex-1 flex-col pt-1.5">{renderBody(true)}</div>
             </div>
           </div>,
           document.body,
