@@ -215,6 +215,11 @@ export interface LimitRow {
   broken: number | null
   industry: string
   industry_raw?: string
+  sw1_id?: string
+  sw1_name?: string
+  theme_group?: string
+  theme_board_id?: string
+  theme_label?: string
   market: string
   days?: number | null
   count_in_days?: number | null
@@ -273,7 +278,8 @@ export interface LimitReviewStock {
 
 export interface LimitReview {
   by_height: { key?: string; label?: string; count?: number; stocks: LimitReviewStock[] }[]
-  by_industry: { name: string; count: number; stocks: LimitReviewStock[] }[]
+  by_theme?: { name: string; count: number; board_id?: string; stocks: LimitReviewStock[] }[]
+  by_industry: { name: string; count: number; board_id?: string; stocks: LimitReviewStock[] }[]
   by_time: LimitReviewStock[]
 }
 
@@ -287,6 +293,7 @@ export interface Limits {
   dt_total: number | null
   ladder: { key: string; label: string; count: number; stocks: LimitRow[] }[]
   review?: LimitReview
+  themes_pending?: boolean
   source: string
   note: string
 }

@@ -1215,33 +1215,460 @@ def dedupe_moves(items: list[dict]) -> list[dict]:
     return ranked
 
 
-def limit_review_tables(zt_rows: list[dict], ladder: list[dict]) -> dict:
-    """涨停复盘：按高度、按行业、按首次封板时间。"""
-    by_industry: dict[str, list[dict]] = {}
-    for row in zt_rows:
-        name = str(row.get("industry") or "未分类").strip() or "未分类"
-        by_industry.setdefault(name, []).append(row)
-    industry_groups = []
-    for name, stocks in by_industry.items():
-        ordered = sorted(
-            stocks,
-            key=lambda item: (-(item.get("boards") or 0), item.get("first_time") or "99:99"),
-        )
-        industry_groups.append({
+OTHER_THEME_GROUP = "其他（独立逻辑）"
+
+_REASON_SPLIT_RE = re.compile(r"[+＋、,，;；/]+")
+_REASON_BOILERPLATE_RE = re.compile(
+    r"(?:央企|国企|国资|实控|预增|预盈|扭亏|扭盈|定增|募投|创新基金|海外拓展|项目|渠道|概念$)"
+)
+_CLUSTER_DEMOTE_RE = re.compile(
+    r"(?:预增|预盈|扭亏|大湾区|西部大开发|一带一路|振兴东北|长三角|京津冀|雄安新区|海峡两岸|乡村振兴|共同富裕|人民币贬值|横琴新区|新型城镇化|统一大市场)"
+)
+_REASON_CONCEPT_ALIASES: tuple[tuple[str, str], ...] = (
+    ("抗量子", "量子科技"),
+    ("量子", "量子科技"),
+    ("机器人", "机器人概念"),
+    ("稀土", "稀土永磁"),
+    ("固态电池", "固态电池"),
+    ("钠离子", "钠离子电池"),
+    ("磷酸铁锂", "锂电池概念"),
+    ("锂电", "锂电池概念"),
+    ("AI安全", "网络安全"),
+    ("AI安全", "数据安全"),
+    ("网络安全", "网络安全"),
+    ("数据安全", "数据安全"),
+    ("并购重组", "股权转让(并购重组)"),
+    ("重组", "股权转让(并购重组)"),
+    ("拟收购", "股权转让(并购重组)"),
+    ("资产注入", "股权转让(并购重组)"),
+    ("股权转让", "股权转让(并购重组)"),
+    ("控制权变更", "股权转让(并购重组)"),
+    ("光刻机", "光刻机"),
+    ("低空经济", "低空经济"),
+    ("商业航天", "商业航天"),
+    ("算力", "算力租赁"),
+    ("信创", "信创"),
+    ("电子烟", "新型烟草(电子烟)"),
+    ("以纸代塑", "以纸代塑概念"),
+    ("熔盐储能", "储能"),
+    ("储能", "储能"),
+    ("华为", "华为概念"),
+)
+
+
+def _norm_cluster_name(text: str) -> str:
+    clean = re.sub(r"\s+", "", str(text or "")).strip()
+    for suffix in ("概念股", "概念", "板块", "产业链"):
+        if clean.endswith(suffix) and len(clean) > len(suffix) + 1:
+            clean = clean[: -len(suffix)]
+            break
+    return clean.lower()
+
+
+def build_sw2_to_sw1_map(catalog_rows: list[dict]) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
+    """从板块目录建立「申万二级名 -> (申万一级id, 申万一级名)」与「sw1_id -> sw1_name」。"""
+    sw1_by_family: dict[str, tuple[str, str]] = {}
+    sw1_by_id: dict[str, str] = {}
+    for row in catalog_rows or []:
+        node_id = str(row.get("id") or "")
+        path = str(row.get("path") or "")
+        name = str(row.get("name") or "").strip()
+        if node_id.startswith("sw1_") and "申万一级" in path and name:
+            family = shenwan_family(node_id)
+            if family:
+                sw1_by_family[family] = (node_id, name)
+            sw1_by_id[node_id] = name
+    sw2_to_sw1: dict[str, tuple[str, str]] = {}
+    stripped_hits: dict[str, set[tuple[str, str]]] = {}
+    for row in catalog_rows or []:
+        node_id = str(row.get("id") or "")
+        path = str(row.get("path") or "")
+        name = str(row.get("name") or "").strip()
+        if node_id.startswith("sw2_") and "申万二级" in path and name:
+            family = shenwan_family(node_id)
+            parent = sw1_by_family.get(family or "")
+            if parent:
+                sw2_to_sw1[name] = parent
+                bare = name.rstrip("Ⅱ").strip()
+                if bare and bare != name:
+                    stripped_hits.setdefault(bare, set()).add(parent)
+    for bare, parents in stripped_hits.items():
+        if len(parents) == 1 and bare not in sw2_to_sw1:
+            sw2_to_sw1[bare] = next(iter(parents))
+    return sw2_to_sw1, sw1_by_id
+
+
+def cluster_limit_themes(
+    rows: list[dict],
+    theme_members: dict[str, list[dict]],
+    concept_catalog: list[dict],
+    *,
+    pool_kind: str = "zt",
+) -> list[dict]:
+    """按当日池内题材共振为涨停/炸板/跌停股分配唯一主线分类。
+
+    - 涨停池：优先把同花顺涨停原因拆词对齐到个股核心概念 / 概念目录，按池内共振家数聚簇；
+    - 炸板/跌停池：按个股同花顺 F10 非水核心概念的池内共振聚簇；
+    - 最终只有 1 家孤立的组统一收拢到「其他（独立逻辑）」，并在每行保留 theme_label。
+    """
+    if not rows:
+        return []
+    cat_by_id: dict[str, dict] = {}
+    cat_by_name: dict[str, dict] = {}
+    cat_by_norm: dict[str, dict] = {}
+    cat_entries: list[dict] = []
+    for item in concept_catalog or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name or is_noise_theme(name):
+            continue
+        node_id = str(item.get("id") or "")
+        cid = str(item.get("cid") or "")
+        if not cid and node_id.startswith("ths_"):
+            cid = node_id.split("_", 1)[1]
+        if not node_id and cid:
+            node_id = f"ths_{cid}"
+        pct = item.get("pct")
+        pct_val = float(pct) if isinstance(pct, (int, float)) and not isinstance(pct, bool) else None
+        entry = {
+            "id": node_id,
+            "cid": cid,
             "name": name,
-            "count": len(ordered),
-            "stocks": [
-                {
-                    "code": item.get("code"),
-                    "name": item.get("name"),
-                    "boards": item.get("boards"),
-                    "first_time": item.get("first_time"),
-                    "pct": item.get("pct"),
+            "norm": _norm_cluster_name(name),
+            "pct": pct_val,
+            "demoted": bool(_CLUSTER_DEMOTE_RE.search(name)),
+        }
+        cat_entries.append(entry)
+        if cid and cid not in cat_by_id:
+            cat_by_id[cid] = entry
+        if name not in cat_by_name:
+            cat_by_name[name] = entry
+        if entry["norm"] and entry["norm"] not in cat_by_norm:
+            cat_by_norm[entry["norm"]] = entry
+
+    def _resolve_f10(code: str) -> list[dict]:
+        resolved: list[dict] = []
+        seen: set[str] = set()
+        for raw in theme_members.get(code) or []:
+            if not isinstance(raw, dict):
+                continue
+            cid = str(raw.get("cid") or "").strip()
+            name = str(raw.get("name") or "").strip()
+            if not name or is_noise_theme(name):
+                continue
+            hit = cat_by_id.get(cid) or cat_by_name.get(name)
+            if hit:
+                entry = hit
+            else:
+                entry = {
+                    "id": f"ths_{cid}" if cid else "",
+                    "cid": cid,
+                    "name": name,
+                    "norm": _norm_cluster_name(name),
+                    "pct": None,
+                    "demoted": bool(_CLUSTER_DEMOTE_RE.search(name)),
                 }
-                for item in ordered[:12]
-            ],
+            if entry["name"] in seen:
+                continue
+            seen.add(entry["name"])
+            resolved.append(entry)
+        return resolved
+
+    def _match_segment(seg: str, f10_list: list[dict]) -> list[dict]:
+        seg_norm = _norm_cluster_name(seg)
+        if not seg_norm:
+            return []
+        matched: list[dict] = []
+        seen: set[str] = set()
+
+        def add(entry: dict) -> None:
+            if entry["name"] not in seen:
+                seen.add(entry["name"])
+                matched.append(entry)
+
+        # 1. 优先匹配个股自身 F10 核心概念（准确度最高）
+        for entry in f10_list:
+            enorm = entry["norm"]
+            if not enorm:
+                continue
+            if seg == entry["name"] or seg_norm == enorm:
+                add(entry)
+            elif len(enorm) >= 2 and enorm in seg_norm:
+                add(entry)
+            elif len(seg_norm) >= 2 and seg_norm in enorm:
+                add(entry)
+
+        # 2. 常见短线简称/语义映射（如「抗量子密码」→「量子科技」、「拟收购」→「股权转让(并购重组)」）
+        seg_upper = seg.upper()
+        for needle, target_name in _REASON_CONCEPT_ALIASES:
+            if (needle.isascii() and needle.upper() in seg_upper) or (not needle.isascii() and needle in seg):
+                hit = next((e for e in f10_list if e["name"] == target_name), None) or cat_by_name.get(target_name)
+                if hit:
+                    add(hit)
+                else:
+                    add({
+                        "id": "",
+                        "cid": "",
+                        "name": target_name,
+                        "norm": _norm_cluster_name(target_name),
+                        "pct": None,
+                        "demoted": bool(_CLUSTER_DEMOTE_RE.search(target_name)),
+                    })
+
+        if matched:
+            return matched
+
+        # 3. 回退匹配同花顺概念目录（精确或长关键词包含）
+        hit = cat_by_name.get(seg) or cat_by_norm.get(seg_norm)
+        if hit:
+            add(hit)
+            return matched
+        for entry in cat_entries:
+            enorm = entry["norm"]
+            if len(enorm) >= 3 and enorm in seg_norm:
+                add(entry)
+                if len(matched) >= 2:
+                    break
+        return matched
+
+    # 为每只股票抽取候选题材列表
+    stock_candidates: list[list[dict]] = []
+    stock_fallback_label: list[str] = []
+    stats: dict[str, dict] = {}
+
+    for row in rows:
+        code = str(row.get("code") or "")
+        reason = str(row.get("reason") or "").strip()
+        boards = int(row.get("boards") or 1)
+        f10_list = _resolve_f10(code)
+        cands: dict[str, dict] = {}
+        first_clean_reason = ""
+
+        if reason:
+            segments = [part.strip() for part in _REASON_SPLIT_RE.split(reason) if part.strip()]
+            for seg_idx, seg in enumerate(segments):
+                if not first_clean_reason and not _REASON_BOILERPLATE_RE.search(seg):
+                    first_clean_reason = seg
+                hits = _match_segment(seg, f10_list)
+                if hits:
+                    for hit in hits:
+                        name = hit["name"]
+                        prev = cands.get(name)
+                        if prev is None or (not prev["from_reason"]):
+                            cands[name] = {
+                                "name": name,
+                                "id": hit["id"],
+                                "pct": hit["pct"],
+                                "demoted": hit["demoted"],
+                                "from_reason": True,
+                                "seg_rank": seg_idx,
+                                "f10_rank": 999,
+                            }
+                elif 2 <= len(seg) <= 8 and not _REASON_BOILERPLATE_RE.search(seg) and not is_noise_theme(seg):
+                    if seg not in cands:
+                        cands[seg] = {
+                            "name": seg,
+                            "id": "",
+                            "pct": None,
+                            "demoted": bool(_CLUSTER_DEMOTE_RE.search(seg)),
+                            "from_reason": True,
+                            "seg_rank": seg_idx,
+                            "f10_rank": 999,
+                        }
+
+        for f10_idx, entry in enumerate(f10_list):
+            name = entry["name"]
+            if name in cands:
+                cands[name]["f10_rank"] = min(cands[name]["f10_rank"], f10_idx)
+                if not cands[name]["id"] and entry["id"]:
+                    cands[name]["id"] = entry["id"]
+                if cands[name]["pct"] is None and entry["pct"] is not None:
+                    cands[name]["pct"] = entry["pct"]
+            else:
+                cands[name] = {
+                    "name": name,
+                    "id": entry["id"],
+                    "pct": entry["pct"],
+                    "demoted": entry["demoted"],
+                    "from_reason": False,
+                    "seg_rank": 999,
+                    "f10_rank": f10_idx,
+                }
+
+        cand_list = list(cands.values())
+        stock_candidates.append(cand_list)
+
+        # 单股自用标签（用于「其他（独立逻辑）」和「按时间」展示）
+        reason_cands = [c for c in cand_list if c["from_reason"]]
+        reason_cands.sort(key=lambda c: (c["demoted"], c["seg_rank"]))
+        if reason_cands:
+            stock_fallback_label.append(reason_cands[0]["name"])
+        elif first_clean_reason:
+            stock_fallback_label.append(first_clean_reason)
+        elif f10_list:
+            core_f10 = [e for e in f10_list if not e["demoted"]] or f10_list
+            stock_fallback_label.append(core_f10[0]["name"])
+        else:
+            stock_fallback_label.append(str(row.get("sw1_name") or row.get("industry") or ""))
+
+        for cand in cand_list:
+            st = stats.setdefault(cand["name"], {
+                "name": cand["name"],
+                "id": cand["id"],
+                "pct": cand["pct"],
+                "demoted": cand["demoted"],
+                "total": 0,
+                "reason_count": 0,
+                "max_boards": 0,
+            })
+            st["total"] += 1
+            if cand["from_reason"]:
+                st["reason_count"] += 1
+            if boards > st["max_boards"]:
+                st["max_boards"] = boards
+            if not st["id"] and cand["id"]:
+                st["id"] = cand["id"]
+            if st["pct"] is None and cand["pct"] is not None:
+                st["pct"] = cand["pct"]
+
+    def _pct_score(val: float | None) -> float:
+        if val is None:
+            return -999.0
+        return -val if pool_kind == "dt" else val
+
+    # 第一轮：每只股优先选池内共振 >= 2 的最强题材
+    assigned: list[dict | None] = []
+    for idx, cand_list in enumerate(stock_candidates):
+        has_reason = bool(str(rows[idx].get("reason") or "").strip())
+        if has_reason:
+            # 有涨停原因时，严格按涨停原因命中的题材聚簇，不用无关 F10 概念强行归组。
+            tier1 = [
+                c for c in cand_list
+                if c["from_reason"] and stats[c["name"]]["reason_count"] >= 2
+            ]
+            if tier1:
+                tier1.sort(
+                    key=lambda c: (
+                        not c["demoted"],
+                        c["seg_rank"] == 0,
+                        stats[c["name"]]["reason_count"],
+                        -c["seg_rank"],
+                        stats[c["name"]]["max_boards"],
+                        _pct_score(stats[c["name"]]["pct"]),
+                    ),
+                    reverse=True,
+                )
+                assigned.append(tier1[0])
+            else:
+                assigned.append(None)
+            continue
+
+        # 炸板/跌停（或无涨停原因的涨停股）：按个股 F10 非水核心概念共振聚簇
+        tier2 = [
+            c for c in cand_list
+            if stats[c["name"]]["total"] >= 2
+        ]
+        if tier2:
+            tier2.sort(
+                key=lambda c: (
+                    not c["demoted"],
+                    stats[c["name"]]["total"],
+                    _pct_score(stats[c["name"]]["pct"]),
+                    -c["f10_rank"],
+                ),
+                reverse=True,
+            )
+            assigned.append(tier2[0])
+            continue
+
+        assigned.append(None)
+
+    # 第二轮：把只剩 1 家的组尝试并入已成型的 >=2 家大组，实在归不进则收拢到「其他（独立逻辑）」
+    counts: dict[str, int] = {}
+    for pick in assigned:
+        if pick is not None:
+            counts[pick["name"]] = counts.get(pick["name"], 0) + 1
+    established = {name for name, cnt in counts.items() if cnt >= 2}
+
+    final_rows: list[dict] = []
+    for idx, row in enumerate(rows):
+        has_reason = bool(str(row.get("reason") or "").strip())
+        pick = assigned[idx]
+        if pick is not None and pick["name"] not in established:
+            alts = [
+                c for c in stock_candidates[idx]
+                if c["name"] in established and (not has_reason or c["from_reason"])
+            ]
+            if alts:
+                alts.sort(
+                    key=lambda c: (
+                        not c["demoted"],
+                        counts.get(c["name"], 0),
+                        -c["seg_rank"],
+                        _pct_score(stats[c["name"]]["pct"]),
+                    ),
+                    reverse=True,
+                )
+                pick = alts[0]
+            else:
+                pick = None
+
+        if pick is not None:
+            st = stats[pick["name"]]
+            group_name = pick["name"]
+            board_id = st["id"] or ""
+        else:
+            group_name = OTHER_THEME_GROUP
+            board_id = ""
+
+        final_rows.append({
+            **row,
+            "theme_group": group_name,
+            "theme_board_id": board_id,
+            "theme_label": stock_fallback_label[idx] or group_name,
         })
-    industry_groups.sort(key=lambda item: (-item["count"], item["name"]))
+    return final_rows
+
+
+def limit_review_tables(zt_rows: list[dict], ladder: list[dict]) -> dict:
+    """涨停复盘：按高度、按题材、按行业、按首次封板时间。"""
+    def _group_rows(field: str, fallback: str, board_field: str = "") -> list[dict]:
+        grouped: dict[str, list[dict]] = {}
+        board_ids: dict[str, str] = {}
+        for row in zt_rows:
+            name = str(row.get(field) or fallback).strip() or fallback
+            grouped.setdefault(name, []).append(row)
+            if board_field and row.get(board_field) and name not in board_ids:
+                board_ids[name] = str(row.get(board_field))
+        result = []
+        for name, stocks in grouped.items():
+            ordered = sorted(
+                stocks,
+                key=lambda item: (-(item.get("boards") or 0), item.get("first_time") or "99:99"),
+            )
+            entry = {
+                "name": name,
+                "count": len(ordered),
+                "stocks": [
+                    {
+                        "code": item.get("code"),
+                        "name": item.get("name"),
+                        "boards": item.get("boards"),
+                        "first_time": item.get("first_time"),
+                        "pct": item.get("pct"),
+                    }
+                    for item in ordered[:12]
+                ],
+            }
+            if board_ids.get(name):
+                entry["board_id"] = board_ids[name]
+            result.append(entry)
+        result.sort(key=lambda item: (item["name"] == OTHER_THEME_GROUP, -item["count"], item["name"]))
+        return result
+
+    industry_groups = _group_rows("industry", "未分类")
+    theme_groups = _group_rows("theme_group", OTHER_THEME_GROUP, "theme_board_id") if any(row.get("theme_group") for row in zt_rows) else []
     by_time = sorted(
         zt_rows,
         key=lambda item: (item.get("first_time") or "99:99", -(item.get("boards") or 0)),
@@ -1266,6 +1693,7 @@ def limit_review_tables(zt_rows: list[dict], ladder: list[dict]) -> dict:
             }
             for group in ladder
         ],
+        "by_theme": theme_groups[:40],
         "by_industry": industry_groups[:40],
         "by_time": [
             {

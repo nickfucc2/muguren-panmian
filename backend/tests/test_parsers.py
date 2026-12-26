@@ -27,6 +27,9 @@ from app.parsers import (
     primary_theme,
     move_strength,
     dedupe_moves,
+    OTHER_THEME_GROUP,
+    build_sw2_to_sw1_map,
+    cluster_limit_themes,
     limit_review_tables,
 )
 from datetime import datetime
@@ -658,3 +661,69 @@ def test_limit_review_tables_group_height_industry_and_time():
     assert [row["label"] for row in review["by_height"]] == ["2板", "首板"]
     assert review["by_industry"][0]["name"] == "半导体" and review["by_industry"][0]["count"] == 2
     assert [row["code"] for row in review["by_time"]] == ["2", "1", "3"]
+
+
+def test_build_sw2_to_sw1_map_resolves_parent_industry():
+    catalog = [
+        {"id": "sw1_710000", "name": "计算机", "path": "A股/申万一级/计算机"},
+        {"id": "sw1_630000", "name": "电力设备", "path": "A股/申万一级/电力设备"},
+        {"id": "sw2_710400", "name": "软件开发", "path": "A股/申万二级/软件开发"},
+        {"id": "sw2_710100", "name": "IT服务Ⅱ", "path": "A股/申万二级/IT服务Ⅱ"},
+        {"id": "sw2_630400", "name": "电池", "path": "A股/申万二级/电池"},
+    ]
+    sw2_map, sw1_map = build_sw2_to_sw1_map(catalog)
+    assert sw2_map["软件开发"] == ("sw1_710000", "计算机")
+    assert sw2_map["IT服务Ⅱ"] == ("sw1_710000", "计算机")
+    assert sw2_map["IT服务"] == ("sw1_710000", "计算机")
+    assert sw2_map["电池"] == ("sw1_630000", "电力设备")
+    assert sw1_map["sw1_710000"] == "计算机"
+
+
+def test_cluster_limit_themes_groups_zt_by_reason_and_folds_singletons():
+    catalog = [
+        {"id": "ths_308294", "name": "固态电池", "pct": 3.5},
+        {"id": "ths_300830", "name": "量子科技", "pct": 4.2},
+        {"id": "ths_300816", "name": "机器人概念", "pct": 2.1},
+        {"id": "ths_306380", "name": "储能", "pct": 1.0},
+    ]
+    members = {
+        "603906": [{"cid": "308294", "name": "固态电池"}],
+        "002882": [{"cid": "308294", "name": "固态电池"}, {"cid": "300816", "name": "机器人概念"}],
+        "002104": [{"cid": "300830", "name": "量子科技"}],
+        "600120": [{"cid": "300830", "name": "量子科技"}],
+        "002012": [{"cid": "306380", "name": "储能"}],
+    }
+    zt = [
+        {"code": "603906", "name": "龙蟠科技", "boards": 1, "reason": "磷酸铁锂+固态电池材料"},
+        {"code": "002882", "name": "金龙羽", "boards": 1, "reason": "固态电池+电解质+机器人电池"},
+        {"code": "002104", "name": "恒宝股份", "boards": 3, "reason": "抗量子密码+量子安全"},
+        {"code": "600120", "name": "浙江东方", "boards": 1, "reason": "量子科技+浙江国资"},
+        {"code": "002012", "name": "凯恩股份", "boards": 1, "reason": "特种纸+海外拓展"},
+    ]
+    clustered = cluster_limit_themes(zt, members, catalog, pool_kind="zt")
+    by_code = {row["code"]: row for row in clustered}
+    assert by_code["603906"]["theme_group"] == "固态电池"
+    assert by_code["603906"]["theme_board_id"] == "ths_308294"
+    assert by_code["002882"]["theme_group"] == "固态电池"
+    assert by_code["002104"]["theme_group"] == "量子科技"
+    assert by_code["600120"]["theme_group"] == "量子科技"
+    # 凯恩股份涨停原因与储能无关，不能被无关 F10 强行拉进组，应收拢到其他（独立逻辑）
+    assert by_code["002012"]["theme_group"] == OTHER_THEME_GROUP
+    assert by_code["002012"]["theme_label"] == "特种纸"
+
+    # 炸板/跌停池无涨停原因时，按 F10 核心概念共振聚簇，孤立收拢至其他
+    zb = [
+        {"code": "000837", "name": "秦川机床", "boards": 0, "reason": ""},
+        {"code": "002882", "name": "金龙羽", "boards": 0, "reason": ""},
+        {"code": "002012", "name": "凯恩股份", "boards": 0, "reason": ""},
+    ]
+    zb_members = {
+        "000837": [{"cid": "300816", "name": "机器人概念"}],
+        "002882": [{"cid": "300816", "name": "机器人概念"}],
+        "002012": [{"cid": "306380", "name": "储能"}],
+    }
+    zb_out = {row["code"]: row for row in cluster_limit_themes(zb, zb_members, catalog, pool_kind="zb")}
+    assert zb_out["000837"]["theme_group"] == "机器人概念"
+    assert zb_out["002882"]["theme_group"] == "机器人概念"
+    assert zb_out["002012"]["theme_group"] == OTHER_THEME_GROUP
+

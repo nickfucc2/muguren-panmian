@@ -762,6 +762,9 @@ def test_limits_merge_official_reason_and_keep_days_boards():
     async def forbid_public(*args, **kwargs):
         raise AssertionError("官方已有原因时不应再拉公开涨停揭秘")
 
+    async def fake_limit_themes(hub, codes):
+        return {}, [], False
+
     async def scenario():
         hub = Hub()
         saved = _patch(
@@ -769,6 +772,7 @@ def test_limits_merge_official_reason_and_keep_days_boards():
             get_pools=fake_pools,
             _pool_date=fake_date,
             _load_catalog=fake_catalog,
+            _load_limit_themes=fake_limit_themes,
             hithink_api_key=lambda: "unit-test-token",
             hithink_get=fake_get,
             _ths_limit_up_reasons=forbid_public,
@@ -801,6 +805,9 @@ def test_limits_without_key_or_reason_failure_still_returns_pool():
     async def fake_catalog(hub):
         return []
 
+    async def fake_limit_themes(hub, codes):
+        return {}, [], False
+
     async def public_ok(hub, trade_date):
         assert trade_date == "20261221"
         return {"002212": "公开原因"}
@@ -815,6 +822,7 @@ def test_limits_without_key_or_reason_failure_still_returns_pool():
             get_pools=fake_pools,
             _pool_date=fake_date,
             _load_catalog=fake_catalog,
+            _load_limit_themes=fake_limit_themes,
             hithink_api_key=lambda: key,
             hithink_get=getter,
             _ths_limit_up_reasons=public,

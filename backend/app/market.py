@@ -78,6 +78,8 @@ from app.parsers import (
     pick_hot_concepts,
     primary_theme,
     dedupe_moves,
+    build_sw2_to_sw1_map,
+    cluster_limit_themes,
     limit_review_tables,
     move_strength,
     pinyin_keys,
@@ -3563,6 +3565,30 @@ async def _limit_up_reason_map(hub: Hub, trade_date: str) -> tuple[dict[str, str
     return reasons, source
 
 
+async def _load_limit_themes(hub: Hub, codes: list[str]) -> tuple[dict[str, list[dict]], list[dict], bool]:
+    """为涨跌停三池加载概念目录与个股同花顺 F10 概念，超时不阻塞主结果。"""
+    unique = [code for code in dict.fromkeys(codes) if code]
+    if not unique:
+        return {}, [], False
+    budget = _theme_fetch_budget(hub, unique)
+    cat_task = asyncio.create_task(_concept_catalog(hub))
+    mem_task = asyncio.create_task(_ensure_theme_membership(hub, unique, budget))
+    try:
+        catalog = await cat_task
+    except Exception:
+        catalog = []
+    try:
+        pending = await mem_task
+    except Exception:
+        pending = False
+    snapshot = {
+        code: list(entry[1])
+        for code in unique
+        if (entry := hub.theme_members.get(code)) is not None
+    }
+    return snapshot, catalog, bool(pending)
+
+
 async def get_limits(hub: Hub) -> tuple[dict, bool]:
     info = session_info()
 
@@ -3578,6 +3604,8 @@ async def get_limits(hub: Hub) -> tuple[dict, bool]:
         except Exception:
             reasons, reason_source = {}, ""
         names: set[str] = set()
+        sw2_to_sw1: dict[str, tuple[str, str]] = {}
+        sw1_by_id: dict[str, str] = {}
         try:
             catalog = await catalog_task
             names = {
@@ -3585,43 +3613,83 @@ async def get_limits(hub: Hub) -> tuple[dict, bool]:
                 for row in catalog
                 if str(row.get("id") or "").startswith("sw2_") and "申万二级" in str(row.get("path") or "")
             }
+            sw2_to_sw1, sw1_by_id = build_sw2_to_sw1_map(catalog)
         except Exception:
             names = set()
             if not catalog_task.done():
                 catalog_task.cancel()
 
+        code_sw1 = _code_to_sw1(hub)
+
         def label_rows(rows: list[dict], with_reason: bool) -> list[dict]:
             labeled = []
             for row in rows:
+                code = str(row.get("code") or "")
                 raw = row.get("industry") or ""
                 full = expand_truncated_sw2(raw, names) if names else raw
-                reason = reasons.get(str(row.get("code") or ""), "") if with_reason else ""
-                labeled.append(_decorate_limit_row({**row, "industry": full or "未分类", "industry_raw": raw}, reason))
+                parent = sw2_to_sw1.get(full) or sw2_to_sw1.get(raw)
+                if parent:
+                    sw1_id, sw1_name = parent
+                else:
+                    mapped_id = code_sw1.get(code) or ""
+                    sw1_id = mapped_id
+                    sw1_name = sw1_by_id.get(mapped_id) or (hub.board_meta.get(mapped_id) or {}).get("name") or full or "未分类"
+                reason = reasons.get(code, "") if with_reason else ""
+                labeled.append(_decorate_limit_row(
+                    {
+                        **row,
+                        "industry": full or "未分类",
+                        "industry_raw": raw,
+                        "sw1_id": sw1_id,
+                        "sw1_name": sw1_name or "未分类",
+                    },
+                    reason,
+                ))
             return labeled
 
         zt_rows = label_rows(pools["zt"]["rows"], True)
+        zb_rows = label_rows(pools["zb"]["rows"], False)
+        dt_rows = label_rows(pools["dt"]["rows"], False)
         ladder = ladder_groups(zt_rows)
-        note = "分类是涨停池里的申万二级简称。能唯一对上申万2021二级全称的已补全，对上多家的保留原文。"
-        if any(row.get("reason") for row in zt_rows):
-            note += "涨停原因来自同花顺，按股票代码合并。"
+        note = "默认按题材共振分类（涨停池按同花顺涨停原因对齐核心概念聚簇，炸板/跌停按同花顺核心概念聚簇；独立个股收拢至「其他」），也可切换申万一级或按时间。"
         source = "东方财富涨停专题"
         if reason_source:
             source = f"{source} + {reason_source}"
         return {
             "quote_date": pools["zt"].get("quote_date"),
             "zt": zt_rows,
-            "zb": label_rows(pools["zb"]["rows"], False),
-            "dt": label_rows(pools["dt"]["rows"], False),
+            "zb": zb_rows,
+            "dt": dt_rows,
             "zt_total": pools["zt"].get("total"),
             "zb_total": pools["zb"].get("total"),
             "dt_total": pools["dt"].get("total"),
             "ladder": ladder,
-            "review": limit_review_tables(zt_rows, ladder),
             "source": source,
             "note": note,
         }
 
-    return await hub.store.fetch("limits-view", ttl_for("heavy", info), factory, stale=900, prefer_stale=True)
+    base, stale = await hub.store.fetch("limits-view", ttl_for("heavy", info), factory, stale=900, prefer_stale=True)
+    zt_base = base.get("zt") or []
+    zb_base = base.get("zb") or []
+    dt_base = base.get("dt") or []
+    codes = [
+        str(row.get("code") or "")
+        for row in (*zt_base, *zb_base, *dt_base[:80])
+        if row.get("code")
+    ]
+    theme_members, concept_catalog, themes_pending = await _load_limit_themes(hub, codes)
+    zt_rows = cluster_limit_themes(zt_base, theme_members, concept_catalog, pool_kind="zt")
+    zb_rows = cluster_limit_themes(zb_base, theme_members, concept_catalog, pool_kind="zb")
+    dt_rows = cluster_limit_themes(dt_base, theme_members, concept_catalog, pool_kind="dt")
+    ladder = base.get("ladder") or ladder_groups(zt_rows)
+    return {
+        **base,
+        "zt": zt_rows,
+        "zb": zb_rows,
+        "dt": dt_rows,
+        "review": limit_review_tables(zt_rows, ladder),
+        "themes_pending": themes_pending,
+    }, stale
 
 
 async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:

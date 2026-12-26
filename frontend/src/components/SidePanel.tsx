@@ -147,18 +147,29 @@ function MoveList({ items, onOpen }: { items: Move[]; onOpen: (code: string, nam
   )
 }
 
+const OTHER_THEME_GROUP = "其他（独立逻辑）"
+type PoolView = "theme" | "industry" | "time"
+
 function LimitPoolRow({
   row,
-  grouped,
+  poolView,
+  isOtherGroup,
   poolTimeTitle,
   onOpen,
 }: {
   row: LimitRow
-  grouped: boolean
+  poolView: PoolView
+  isOtherGroup?: boolean
   poolTimeTitle: string
   onOpen: (code: string, name: string) => void
 }) {
+  const grouped = poolView !== "time"
   const reason = (row.reason || "").trim()
+  const tagText =
+    poolView === "industry"
+      ? (row.sw1_name || row.industry || "")
+      : (row.theme_label || row.sw1_name || row.industry || "")
+  const showTag = (!grouped || (isOtherGroup && !reason)) && Boolean(tagText)
   return (
     <button
       type="button"
@@ -179,28 +190,76 @@ function LimitPoolRow({
         <span className="min-w-0 flex-1" />
       )}
       <span className={`num shrink-0 ${toneClass(row.pct)}`}>{pct(row.pct)}</span>
-      {!grouped && row.industry ? (
-        <span className="shrink-0 whitespace-nowrap text-[11px] text-muted" title={row.industry}>{row.industry}</span>
+      {showTag ? (
+        <span className="max-w-[5.5rem] shrink-0 truncate whitespace-nowrap text-[11px] text-muted" title={tagText}>{tagText}</span>
       ) : null}
     </button>
   )
 }
 
-function ReviewBlock({ review }: { review: LimitReview | undefined }) {
+function ReviewBlock({
+  review,
+  zt,
+  poolView,
+  onSelectBoard,
+}: {
+  review: LimitReview | undefined
+  zt: LimitRow[] | undefined
+  poolView: PoolView
+  onSelectBoard?: (id: string, name: string, kind: "industry" | "concept") => void
+}) {
+  const sw1Rows = useMemo(() => {
+    const grouped = new Map<string, { name: string; boardId: string; stocks: LimitRow[] }>()
+    for (const row of zt || []) {
+      const name = row.sw1_name || row.industry || "未分类"
+      const cur = grouped.get(name)
+      if (cur) {
+        cur.stocks.push(row)
+        if (!cur.boardId && row.sw1_id) cur.boardId = row.sw1_id
+      } else {
+        grouped.set(name, { name, boardId: row.sw1_id || "", stocks: [row] })
+      }
+    }
+    return [...grouped.values()]
+      .map((entry) => ({
+        name: entry.name,
+        board_id: entry.boardId,
+        count: entry.stocks.length,
+        stocks: [...entry.stocks].sort((a, b) => (b.boards || 0) - (a.boards || 0)),
+      }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "zh"))
+  }, [zt])
+
   if (!review) return null
+  const useIndustry = poolView === "industry"
+  const rows = useIndustry
+    ? sw1Rows
+    : (review.by_theme && review.by_theme.length ? review.by_theme : review.by_industry || [])
+  const targetKind: "industry" | "concept" = useIndustry ? "industry" : "concept"
   return (
     <div className="border-t border-line px-2 py-2">
-      <p className="mb-1 text-[12px] text-paper">涨停板块分布</p>
+      <p className="mb-1 text-[12px] text-paper">{useIndustry ? "涨停行业分布（申万一级）" : "涨停题材分布"}</p>
       <ul className="space-y-1 text-[12px]">
-        {(review.by_industry || []).slice(0, 12).map((row) => (
+        {rows.slice(0, 12).map((row) => (
           <li key={row.name} className="text-muted">
-            <span className="text-paper">{row.name}</span> · {row.count} 只
+            {row.board_id && onSelectBoard ? (
+              <button
+                type="button"
+                className="text-paper underline decoration-line underline-offset-2 hover:text-gold hover:decoration-gold"
+                onClick={() => onSelectBoard(row.board_id!, row.name, targetKind)}
+              >
+                {row.name}
+              </button>
+            ) : (
+              <span className="text-paper">{row.name}</span>
+            )}
+            {" "}· {row.count} 只
             <span className="ml-1 text-muted/80">
               {row.stocks.slice(0, 4).map((stock) => stock.name).join("、") || "—"}
             </span>
           </li>
         ))}
-        {(review.by_industry || []).length === 0 && <li className="text-muted">暂无板块分布</li>}
+        {rows.length === 0 && <li className="text-muted">暂无分布</li>}
       </ul>
     </div>
   )
@@ -210,12 +269,14 @@ export function SidePanel({
   session,
   board,
   onOpen,
+  onSelectBoard,
   onSelectFlowBoard,
   onTabChange,
 }: {
   session: Session | null
   board: { id: string; name: string } | null
   onOpen: (code: string, name: string) => void
+  onSelectBoard?: (id: string, name: string, kind: "industry" | "concept") => void
   onSelectFlowBoard?: (row: FlowPlateRow) => void
   onTabChange?: (tab: Tab) => void
 }) {
@@ -233,8 +294,8 @@ export function SidePanel({
   const [hotError, setHotError] = useState("")
   const [hotView, setHotView] = useState<"columns" | "merged">("columns")
   const [poolTab, setPoolTab] = useState<"zt" | "zb" | "dt">("zt")
-  const [poolGrouped, setPoolGrouped] = useState(true)
-  // 按分类默认全部展开；点分类名只收起/再展开这一组。
+  const [poolView, setPoolView] = useState<PoolView>("theme")
+  // 分组模式默认全部展开；点分类名只收起/再展开这一组。
   const [collapsedGroups, setCollapsedGroups] = useState<string[]>([])
   const [ladderScope, setLadderScope] = useState<"market" | "board">("market")
   const [boardLadder, setBoardLadder] = useState<BoardLadder | null>(null)
@@ -262,26 +323,33 @@ export function SidePanel({
         timer = window.setTimeout(run, 1500)
         return
       }
+      let limitsPending = false
       const take = async <T,>(path: string, apply: (data: T) => void, fail: (message: string) => void) => {
         try {
           const res = await api<T>(path)
-          if (dead) return
+          if (dead) return null
           apply(res.data)
           fail("")
+          return res.data
         } catch (err) {
           if (!dead) fail(err instanceof Error ? err.message : "加载失败")
+          return null
         }
       }
       const unusualPath =
         unusualScope === "board" && boardId
           ? `/api/unusual?node=${encodeURIComponent(boardId)}`
           : "/api/unusual"
-      await Promise.all([
+      const [limitsData] = await Promise.all([
         take<Limits>("/api/limits", setLimits, setLimitsError),
         take<Lhb>("/api/lhb", setLhb, setLhbError),
         take<Unusual>(unusualPath, setUnusual, setUnusualError),
       ])
-      if (!dead) timer = window.setTimeout(run, heavy * 1000)
+      if (limitsData?.themes_pending) limitsPending = true
+      if (!dead) {
+        const nextMs = limitsPending ? Math.min(heavy * 1000, 2500) : heavy * 1000
+        timer = window.setTimeout(run, nextMs)
+      }
     }
     run()
     return () => {
@@ -375,16 +443,42 @@ export function SidePanel({
 
   const pool = poolTab === "zt" ? limits?.zt : poolTab === "zb" ? limits?.zb : limits?.dt
   const poolTimeTitle = poolTab === "dt" ? "跌停时间" : "首封时间"
-  const industryGroups = useMemo(() => {
-    const grouped = new Map<string, LimitRow[]>()
+  const poolGroups = useMemo(() => {
+    if (poolView === "time") return []
+    const grouped = new Map<string, { name: string; boardId: string; boardKind: "industry" | "concept"; rows: LimitRow[] }>()
     for (const row of pool || []) {
-      const key = row.industry || "未分类"
-      const list = grouped.get(key)
-      if (list) list.push(row)
-      else grouped.set(key, [row])
+      const key =
+        poolView === "theme"
+          ? (row.theme_group || OTHER_THEME_GROUP)
+          : (row.sw1_name || row.industry || "未分类")
+      const bId = poolView === "theme" ? (row.theme_board_id || "") : (row.sw1_id || "")
+      const bKind: "industry" | "concept" = poolView === "theme" ? "concept" : "industry"
+      const cur = grouped.get(key)
+      if (cur) {
+        cur.rows.push(row)
+        if (!cur.boardId && bId) cur.boardId = bId
+      } else {
+        grouped.set(key, { name: key, boardId: bId, boardKind: bKind, rows: [row] })
+      }
     }
-    return [...grouped.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0], "zh"))
-  }, [pool])
+    const maxBoards = (rows: LimitRow[]) => rows.reduce((best, r) => Math.max(best, r.boards || 0), 0)
+    return [...grouped.values()]
+      .map((entry) => ({
+        ...entry,
+        rows: [...entry.rows].sort(
+          (a, b) => (b.boards || 0) - (a.boards || 0) || (a.first_time || "99:99").localeCompare(b.first_time || "99:99"),
+        ),
+      }))
+      .sort((a, b) => {
+        const aOther = a.name === OTHER_THEME_GROUP ? 1 : 0
+        const bOther = b.name === OTHER_THEME_GROUP ? 1 : 0
+        if (aOther !== bOther) return aOther - bOther
+        if (b.rows.length !== a.rows.length) return b.rows.length - a.rows.length
+        const mb = maxBoards(b.rows) - maxBoards(a.rows)
+        if (mb !== 0) return mb
+        return a.name.localeCompare(b.name, "zh")
+      })
+  }, [pool, poolView])
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
@@ -416,16 +510,17 @@ export function SidePanel({
               ))}
               <div className="ml-auto flex gap-1">
                 {([
-                  [false, "按时间"],
-                  [true, "按分类"],
-                ] as const).map(([grouped, label]) => (
+                  ["theme", "按题材"],
+                  ["industry", "按行业"],
+                  ["time", "按时间"],
+                ] as const).map(([view, label]) => (
                   <button
-                    key={label}
+                    key={view}
                     type="button"
-                    className={`rounded px-2 py-0.5 ${poolGrouped === grouped ? "bg-ink text-paper" : "bg-panel-2/50 text-muted/70"}`}
+                    className={`rounded px-1.5 py-0.5 text-[11px] ${poolView === view ? "bg-ink text-paper" : "bg-panel-2/50 text-muted/70"}`}
                     onClick={() => {
-                      setPoolGrouped(grouped)
-                      if (grouped) setCollapsedGroups([])
+                      setPoolView(view)
+                      setCollapsedGroups([])
                     }}
                   >
                     {label}
@@ -435,28 +530,50 @@ export function SidePanel({
             </div>
             <p className="px-2 pb-1 text-[11px] leading-4 text-muted">{limits?.note}</p>
             {(pool || []).length === 0 && <p className="px-3 py-4 text-sm text-muted">{limits ? "这一池今天没有股票" : "加载中"}</p>}
-            {poolGrouped ? (
+            {poolView !== "time" ? (
               <ul>
-                {industryGroups.map(([name, rows]) => {
-                  const collapsed = collapsedGroups.includes(name)
+                {poolGroups.map((group) => {
+                  const collapsed = collapsedGroups.includes(group.name)
+                  const isOther = group.name === OTHER_THEME_GROUP
                   return (
-                  <li key={name} className="border-t border-line/70">
-                    <button
-                      type="button"
-                      className="flex w-full items-center gap-2 px-2 py-1 text-left text-[12px] hover:bg-panel-2"
-                      title={collapsed ? "展开这一组" : "收起这一组"}
-                      onClick={() => setCollapsedGroups((current) => (
-                        current.includes(name) ? current.filter((item) => item !== name) : [...current, name]
-                      ))}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{name}</span>
-                      <span className="num text-gold">{rows.length}家</span>
-                    </button>
+                  <li key={group.name} className="border-t border-line/70">
+                    <div className="flex w-full items-center gap-1.5 px-2 py-1 text-[12px] hover:bg-panel-2">
+                      <button
+                        type="button"
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        title={collapsed ? "展开这一组" : "收起这一组"}
+                        onClick={() => setCollapsedGroups((current) => (
+                          current.includes(group.name) ? current.filter((item) => item !== group.name) : [...current, group.name]
+                        ))}
+                      >
+                        <span className={`min-w-0 flex-1 truncate ${isOther ? "text-muted" : "text-paper"}`}>{group.name}</span>
+                        <span className="num shrink-0 text-gold">{group.rows.length}家</span>
+                      </button>
+                      {group.boardId && onSelectBoard ? (
+                        <button
+                          type="button"
+                          className="shrink-0 rounded border border-line/80 bg-ink/60 px-1.5 py-px text-[10px] leading-4 text-muted transition-colors hover:border-gold/60 hover:text-gold"
+                          title={`在右侧打开「${group.name}」成分股`}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            onSelectBoard(group.boardId, group.name, group.boardKind)
+                          }}
+                        >
+                          看板块
+                        </button>
+                      ) : null}
+                    </div>
                     {!collapsed && (
                       <ul className="bg-ink/40">
-                        {rows.map((row) => (
+                        {group.rows.map((row) => (
                           <li key={row.code}>
-                            <LimitPoolRow row={row} grouped poolTimeTitle={poolTimeTitle} onOpen={onOpen} />
+                            <LimitPoolRow
+                              row={row}
+                              poolView={poolView}
+                              isOtherGroup={isOther}
+                              poolTimeTitle={poolTimeTitle}
+                              onOpen={onOpen}
+                            />
                           </li>
                         ))}
                       </ul>
@@ -469,13 +586,18 @@ export function SidePanel({
               <ul>
                 {(pool || []).map((row) => (
                   <li key={row.code}>
-                    <LimitPoolRow row={row} grouped={false} poolTimeTitle={poolTimeTitle} onOpen={onOpen} />
+                    <LimitPoolRow row={row} poolView="time" poolTimeTitle={poolTimeTitle} onOpen={onOpen} />
                   </li>
                 ))}
               </ul>
             )}
             <div className="px-3 pb-1 pt-3 text-[12px] text-gold">涨停复盘表</div>
-            <ReviewBlock review={limits?.review} />
+            <ReviewBlock
+              review={limits?.review}
+              zt={limits?.zt}
+              poolView={poolView}
+              onSelectBoard={onSelectBoard}
+            />
             {!limits?.review && <p className="px-3 pb-3 text-[12px] text-muted">涨停池加载后会在这里展开板块分布。</p>}
           </div>
         )}

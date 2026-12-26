@@ -690,6 +690,35 @@ export default function App() {
             session={session}
             board={selection ? { id: selection.id, name: selection.name } : null}
             onOpen={(code, name) => setDrawer({ code, name })}
+            onSelectBoard={(targetId, targetName, targetKind) => {
+              setFocusCode(null)
+              setMode("board")
+              setLevel2Parent(null)
+              setLevel2Boards([])
+              setLevel2Error("")
+              if (targetKind === "industry" && targetId.startsWith("sw1_")) {
+                if (kind !== "industry") {
+                  setKind("industry")
+                  const cached = boardsByKind.current.industry
+                  setBoards(cached)
+                  setBoardsLoading(cached.length === 0)
+                  setErrors((prev) => ({ ...prev, boards: "" }))
+                }
+                setLocateIndustry(targetId)
+                setLocateSeq((seq) => seq + 1)
+                setSelection({ id: targetId, name: targetName, kind: "industry", pinned: true })
+                return
+              }
+              setLocateIndustry(null)
+              if (kind !== "concept") {
+                setKind("concept")
+                const cached = boardsByKind.current.concept
+                setBoards(cached)
+                setBoardsLoading(cached.length === 0)
+                setErrors((prev) => ({ ...prev, boards: "" }))
+              }
+              setSelection({ id: targetId, name: targetName, kind: "concept", pinned: true })
+            }}
             onSelectFlowBoard={(row: FlowPlateRow) => {
               const norm = (text: string) => text.replace(/\s+/g, "").toUpperCase()
               const stripSuffix = (text: string) => norm(text).replace(/(?:概念股?|板块)$/, "") || norm(text)
