@@ -290,28 +290,45 @@ export interface Limits {
   note: string
 }
 
-export interface FlowSeries {
+export interface FlowLeader {
   code: string
   name: string
-  side: "in" | "out"
-  net: number | null
-  net_yi: number | null
-  values: (number | null)[]
+  pct: number | null
+}
+
+export interface FlowPlateRow {
+  code: string
+  name: string
+  net: number
+  net_yi: number
+  pct: number | null
+  up: number | null
+  down: number | null
+  limit_up: number | null
+  limit_down: number | null
+  leader: FlowLeader | null
+}
+
+export interface FlowSummary {
+  total: number
+  inflow_count: number
+  outflow_count: number
+  flat_count: number
+  inflow_yi: number
+  outflow_yi: number
+  net_yi: number
 }
 
 export interface Flow {
   kind: "industry" | "concept" | string
   date: string
+  updated_at?: string | null
   unit: string
   source: string
   note: string
-  empty_reason?: string | null
-  collecting?: boolean
-  last_ok?: string | null
-  minutes: string[]
-  slots: string[]
-  series: FlowSeries[]
-  policy?: string
+  summary: FlowSummary
+  inflow: FlowPlateRow[]
+  outflow: FlowPlateRow[]
 }
 
 export interface LhbRow {

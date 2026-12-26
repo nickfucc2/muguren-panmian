@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
 import type { BoardLadder, Flow, Hot, HotColumn, HotConcept, HotItem, HotMerged, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
-import { FlowChart, type FlowSideFilter } from "./FlowChart"
+import { FlowBoard, type FlowLimit, type FlowSideFilter } from "./FlowBoard"
 import { HeaderNote } from "./HeaderNote"
 import { ScoreMark } from "./ScoreMark"
 
@@ -244,6 +244,7 @@ export function SidePanel({
   const [flowError, setFlowError] = useState("")
   const [flowKind, setFlowKind] = useState<"industry" | "concept">("industry")
   const [flowSide, setFlowSide] = useState<FlowSideFilter>("all")
+  const [flowLimit, setFlowLimit] = useState<FlowLimit>(15)
   const [flowExpanded, setFlowExpanded] = useState(false)
 
   const heavy = session?.polls.heavy
@@ -556,9 +557,9 @@ export function SidePanel({
               ))}
               <span className="mx-0.5 h-3 w-px bg-line" aria-hidden="true" />
               {([
-                ["all", "全部"],
-                ["in", "净流入"],
-                ["out", "净流出"],
+                ["all", "双栏"],
+                ["in", "流入"],
+                ["out", "流出"],
               ] as const).map(([id, label]) => (
                 <button
                   key={id}
@@ -578,11 +579,26 @@ export function SidePanel({
                 </button>
               ))}
               <div className="ml-auto flex items-center gap-1">
+                <div className="flex items-center gap-0.5 rounded bg-ink/70 p-0.5 text-[10px]">
+                  {([10, 15, 20] as const).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`num rounded px-1 py-px ${
+                        flowLimit === n ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"
+                      }`}
+                      onClick={() => setFlowLimit(n)}
+                      title={`每列显示前 ${n} 个板块`}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
                 <HeaderNote
                   lines={[
-                    { text: flow?.note || "财联社主力净流入（超大单+大单）；分时由本站每分钟采集财联社快照生成" },
-                    ...(flow?.policy ? [{ text: flow.policy, tone: "yellow" as const }] : []),
-                    ...(flow?.last_ok ? [{ text: `最近成功采集：${flow.last_ok}`, tone: "blue" as const }] : []),
+                    { text: flow?.note || "财联社主力净流入（超大单+大单）；盘中实时刷新，收盘后展示最近交易日榜单" },
+                    { text: "左列为主力净流入 Top，右列为主力净流出 Top；底部速览条与大图支持直接点击领涨股查看个股详情。", tone: "yellow" as const },
+                    ...(flow?.updated_at ? [{ text: `更新时间：${flow.updated_at}`, tone: "blue" as const }] : []),
                   ]}
                 >
                   <button
@@ -593,12 +609,12 @@ export function SidePanel({
                     ?
                   </button>
                 </HeaderNote>
-                {flow && (flow.series?.length ?? 0) > 0 && (
+                {flow && ((flow.inflow?.length ?? 0) > 0 || (flow.outflow?.length ?? 0) > 0) && (
                   <button
                     type="button"
                     className="rounded border border-line/80 px-1.5 py-0.5 text-[11px] text-muted hover:bg-panel-2 hover:text-paper"
                     onClick={() => setFlowExpanded(true)}
-                    title="放大查看板块资金分时图与完整明细"
+                    title="放大查看完整双栏资金榜（含涨停家数与可点击领涨股）"
                   >
                     大图
                   </button>
@@ -608,15 +624,14 @@ export function SidePanel({
             {flowError && <p className="shrink-0 px-3 py-1 text-[12px] text-up">{flowError}</p>}
             {!flow && !flowError && <p className="px-3 py-4 text-sm text-muted">加载中</p>}
             {flow && (
-              <FlowChart
-                slots={flow.slots || []}
-                minutes={flow.minutes || []}
-                series={flow.series || []}
-                emptyReason={flow.empty_reason}
+              <FlowBoard
+                flow={flow}
                 kindLabel={flowKind === "industry" ? "行业" : "概念"}
-                lastOk={flow.last_ok}
                 sideFilter={flowSide}
+                limit={flowLimit}
                 onSideFilter={setFlowSide}
+                onLimit={setFlowLimit}
+                onOpenStock={onOpen}
                 expanded={flowExpanded}
                 onCloseExpanded={() => setFlowExpanded(false)}
               />
