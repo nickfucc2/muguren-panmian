@@ -845,7 +845,7 @@ def expand_truncated_sw2(label: str, official_names: set[str]) -> str:
 def node_kind(node_id: str) -> str | None:
     if node_id.startswith(("sw1_", "sw2_", "sw3_")):
         return "industry"
-    if node_id.startswith(("ths_", "gn_", "chgn_")):
+    if node_id.startswith(("ths_", "gn_", "chgn_", "cls")):
         return "concept"
     return None
 

@@ -3168,6 +3168,10 @@ async def get_stock_list(
                     await get_boards(hub, "industry")
                 elif str(node).startswith("ths_"):
                     await _ensure_concept_meta(hub, node)
+                elif str(node).startswith("cls"):
+                    from app.plate_fund import ensure_cls_board_meta
+
+                    await ensure_cls_board_meta(hub, str(node))
             if scope == "market":
                 rows, truncated = await _market_base_rows(hub, str(node))
             else:
@@ -3185,6 +3189,11 @@ async def get_stock_list(
                 elif str(node).startswith("ths_"):
                     cid = str(node).split("_", 1)[1]
                     rows, truncated = await _ths_concept_members(hub, cid)
+                elif str(node).startswith("cls"):
+                    from app.plate_fund import fetch_cls_plate_members
+
+                    rows, truncated = await fetch_cls_plate_members(hub, str(node))
+                    hub.sw_members[node] = (time.monotonic(), rows, truncated)
                 else:
                     rows, truncated = await _sina_stocks(hub, node, pages, num, sort)
                     if str(node).startswith("sw"):
@@ -3195,7 +3204,10 @@ async def get_stock_list(
                 await _enrich_tencent(hub, rows)
             except UpstreamError:
                 pass
-            if str(node or "").startswith("ths_") and hub.member_origin.get(str(node)) == "hithink":
+            if (
+                (str(node or "").startswith("ths_") and hub.member_origin.get(str(node)) == "hithink")
+                or str(node or "").startswith("cls")
+            ):
                 _sort_rows_by_pct(rows)
             meta = hub.board_meta.get(node or "")
             pcts = [row["pct"] for row in rows if row.get("pct") is not None]
@@ -3257,6 +3269,10 @@ async def get_stock_list(
                 slice_note = "同花顺概念成分较多，这里最多展示前 80 只。量比、换手、成交额、流通市值来自腾讯行情。"
             elif str(node).startswith("ths_"):
                 slice_note = "成分股按同花顺概念节点拉取，量比、换手、成交额、流通市值来自腾讯行情。"
+            elif str(node).startswith("cls") and truncated:
+                slice_note = "财联社该板块成分较多，这里按核心与涨幅取前 200 只。量比、换手、成交额、流通市值来自腾讯行情。"
+            elif str(node).startswith("cls"):
+                slice_note = "成分股来自财联社板块接口，量比、换手、成交额、流通市值来自腾讯行情。"
             elif truncated:
                 slice_note = "成分较多，这里最多展示前 400 只。"
             else:
@@ -3284,6 +3300,12 @@ async def get_stock_list(
                 pass
         summary = _summary(rows, pools)
         summary["vs_open"] = summary["vs_open"] if scope == "board" else None
+        if scope == "codes":
+            source_label = "腾讯行情"
+        elif str(node or "").startswith("cls"):
+            source_label = "财联社 + 腾讯行情"
+        else:
+            source_label = "新浪行情 + 腾讯行情"
         return {
             "scope": scope,
             "node": node,
@@ -3295,7 +3317,7 @@ async def get_stock_list(
             "slice_note": slice_note,
             "summary": summary,
             "items": rows,
-            "source": "新浪行情 + 腾讯行情" if scope != "codes" else "腾讯行情",
+            "source": source_label,
         }
 
     if scope == "market" and not rebuild:
@@ -3726,6 +3748,15 @@ async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:
         members, truncated = await _sw_members(hub, node)
     elif node.startswith("ths_"):
         members, truncated = await _ths_concept_members(hub, node.split("_", 1)[1])
+    elif node.startswith("cls"):
+        cached = hub.sw_members.get(node)
+        if cached and time.monotonic() - cached[0] < 150:
+            members, truncated = cached[1], cached[2]
+        else:
+            from app.plate_fund import fetch_cls_plate_members
+
+            members, truncated = await fetch_cls_plate_members(hub, node)
+            hub.sw_members[node] = (time.monotonic(), members, truncated)
     else:
         cached = hub.sw_members.get(node)
         if cached and time.monotonic() - cached[0] < 150:

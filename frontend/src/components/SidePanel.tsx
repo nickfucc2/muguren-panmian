@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
-import type { BoardLadder, Flow, Hot, HotColumn, HotConcept, HotItem, HotMerged, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
+import type { BoardLadder, Flow, FlowPlateRow, Hot, HotColumn, HotConcept, HotItem, HotMerged, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
 import { FlowBoard, type FlowLimit, type FlowSideFilter } from "./FlowBoard"
 import { HeaderNote } from "./HeaderNote"
 import { ScoreMark } from "./ScoreMark"
@@ -210,11 +210,13 @@ export function SidePanel({
   session,
   board,
   onOpen,
+  onSelectFlowBoard,
   onTabChange,
 }: {
   session: Session | null
   board: { id: string; name: string } | null
   onOpen: (code: string, name: string) => void
+  onSelectFlowBoard?: (row: FlowPlateRow) => void
   onTabChange?: (tab: Tab) => void
 }) {
   const [tab, setTab] = useState<Tab>("涨跌停")
@@ -629,8 +631,10 @@ export function SidePanel({
                 kindLabel={flowKind === "industry" ? "行业" : "概念"}
                 sideFilter={flowSide}
                 limit={flowLimit}
+                activeBoardId={board?.id || null}
                 onSideFilter={setFlowSide}
                 onLimit={setFlowLimit}
+                onSelectBoard={onSelectFlowBoard}
                 onOpenStock={onOpen}
                 expanded={flowExpanded}
                 onCloseExpanded={() => setFlowExpanded(false)}

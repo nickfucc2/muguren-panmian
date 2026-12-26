@@ -70,8 +70,10 @@ function FlowColumn({
   maxAbs,
   expanded,
   singleSide,
-  selectedCode,
-  onSelect,
+  hoveredCode,
+  activeBoardId,
+  onHover,
+  onOpenBoard,
   onOpenStock,
 }: {
   title: string
@@ -80,8 +82,10 @@ function FlowColumn({
   maxAbs: number
   expanded: boolean
   singleSide: boolean
-  selectedCode: string | null
-  onSelect: (row: FlowPlateRow) => void
+  hoveredCode: string | null
+  activeBoardId: string | null
+  onHover: (row: FlowPlateRow) => void
+  onOpenBoard: (row: FlowPlateRow) => void
   onOpenStock: (code: string, name: string) => void
 }) {
   const sumYi = items.reduce((acc, item) => acc + item.net_yi, 0)
@@ -152,13 +156,23 @@ function FlowColumn({
         <ul>
           {items.map((row, idx) => {
             const ratio = maxAbs > 0 ? Math.min(100, (Math.abs(row.net_yi) / maxAbs) * 100) : 0
-            const selected = selectedCode === row.code
+            const isOpenBoard = Boolean(
+              activeBoardId && (activeBoardId === row.board_id || activeBoardId === row.code),
+            )
+            const isHovered = hoveredCode === row.code
+            const srcHint =
+              row.board_source === "sw"
+                ? "点击在右侧查看申万成分股"
+                : row.board_source === "ths"
+                  ? "点击在右侧查看同花顺概念成分股"
+                  : "点击在右侧查看财联社成分股"
             const tooltip = [
               `${row.name}：主力净额 ${yiText(row.net_yi)}`,
               row.pct != null ? `涨幅 ${pct(row.pct)}` : "",
               row.up != null && row.down != null ? `涨${row.up}/跌${row.down}` : "",
               row.limit_up ? `${row.limit_up}家涨停` : "",
               row.leader ? `领涨 ${row.leader.name} ${pct(row.leader.pct)}` : "",
+              srcHint,
             ]
               .filter(Boolean)
               .join(" · ")
@@ -169,14 +183,22 @@ function FlowColumn({
                   role="button"
                   tabIndex={0}
                   className={`relative grid w-full min-w-0 cursor-pointer ${gridCols} items-center overflow-hidden ${padX} ${rowPy} text-left text-[11px] leading-4 transition-colors duration-150 ${
-                    selected ? "bg-panel-2 ring-1 ring-inset ring-gold/50" : "hover:bg-panel-2/60"
+                    isOpenBoard
+                      ? "bg-panel-2 ring-1 ring-inset ring-gold/60"
+                      : isHovered
+                        ? "bg-panel-2/75"
+                        : "hover:bg-panel-2/60"
                   }`}
-                  onClick={() => onSelect(row)}
-                  onMouseEnter={() => onSelect(row)}
+                  onClick={() => {
+                    onHover(row)
+                    onOpenBoard(row)
+                  }}
+                  onMouseEnter={() => onHover(row)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault()
-                      onSelect(row)
+                      onHover(row)
+                      onOpenBoard(row)
                     }
                   }}
                   title={tooltip}
@@ -247,8 +269,10 @@ export function FlowBoard({
   kindLabel,
   sideFilter,
   limit,
+  activeBoardId,
   onSideFilter,
   onLimit,
+  onSelectBoard,
   onOpenStock,
   expanded = false,
   onCloseExpanded,
@@ -257,13 +281,15 @@ export function FlowBoard({
   kindLabel: string
   sideFilter: FlowSideFilter
   limit: FlowLimit
+  activeBoardId?: string | null
   onSideFilter?: (next: FlowSideFilter) => void
   onLimit?: (next: FlowLimit) => void
+  onSelectBoard?: (row: FlowPlateRow) => void
   onOpenStock: (code: string, name: string) => void
   expanded?: boolean
   onCloseExpanded?: () => void
 }) {
-  const [selectedCode, setSelectedCode] = useState<string | null>(null)
+  const [hoveredCode, setHoveredCode] = useState<string | null>(null)
 
   const inflow = useMemo(() => (flow.inflow || []).slice(0, limit), [flow.inflow, limit])
   const outflow = useMemo(() => (flow.outflow || []).slice(0, limit), [flow.outflow, limit])
@@ -275,9 +301,9 @@ export function FlowBoard({
   )
 
   const allShown = useMemo(() => [...inflow, ...outflow], [inflow, outflow])
-  const activeRow = useMemo(
-    () => (selectedCode ? allShown.find((r) => r.code === selectedCode) || null : allShown[0] || null),
-    [selectedCode, allShown],
+  const previewRow = useMemo(
+    () => (hoveredCode ? allShown.find((r) => r.code === hoveredCode) || null : allShown[0] || null),
+    [hoveredCode, allShown],
   )
 
   useEffect(() => {
@@ -291,7 +317,11 @@ export function FlowBoard({
 
   const renderContent = (isExpanded: boolean) => {
     const singleSide = sideFilter !== "all"
-    const showFooter = !isExpanded && !singleSide && activeRow != null
+    const showFooter = !isExpanded && !singleSide && previewRow != null
+    const handleOpenBoard = (row: FlowPlateRow) => {
+      onSelectBoard?.(row)
+      if (isExpanded && onCloseExpanded) onCloseExpanded()
+    }
 
     return (
       <div className="flex min-h-0 flex-1 flex-col">
@@ -310,8 +340,10 @@ export function FlowBoard({
               maxAbs={maxInAbs}
               expanded={isExpanded}
               singleSide={singleSide}
-              selectedCode={activeRow?.code || null}
-              onSelect={(row) => setSelectedCode(row.code)}
+              hoveredCode={previewRow?.code || null}
+              activeBoardId={activeBoardId || null}
+              onHover={(row) => setHoveredCode(row.code)}
+              onOpenBoard={handleOpenBoard}
               onOpenStock={onOpenStock}
             />
           )}
@@ -323,41 +355,50 @@ export function FlowBoard({
               maxAbs={maxOutAbs}
               expanded={isExpanded}
               singleSide={singleSide}
-              selectedCode={activeRow?.code || null}
-              onSelect={(row) => setSelectedCode(row.code)}
+              hoveredCode={previewRow?.code || null}
+              activeBoardId={activeBoardId || null}
+              onHover={(row) => setHoveredCode(row.code)}
+              onOpenBoard={handleOpenBoard}
               onOpenStock={onOpenStock}
             />
           )}
         </div>
 
         {/* Compact leader & breadth quick-strip at bottom of sidebar */}
-        {showFooter && activeRow && (
+        {showFooter && previewRow && (
           <div className="flex shrink-0 items-center gap-1.5 border-t border-line/80 bg-ink/55 px-2 py-1 text-[11px]">
-            <span className="min-w-0 truncate font-medium text-paper">{activeRow.name}</span>
-            <span className={`num shrink-0 text-[10.5px] ${toneClass(activeRow.pct)}`}>{pct(activeRow.pct)}</span>
-            {activeRow.up != null && activeRow.down != null && (
+            <button
+              type="button"
+              className="min-w-0 truncate font-medium text-paper hover:text-gold"
+              onClick={() => handleOpenBoard(previewRow)}
+              title={`点击在右侧查看「${previewRow.name}」成分股`}
+            >
+              {previewRow.name}
+            </button>
+            <span className={`num shrink-0 text-[10.5px] ${toneClass(previewRow.pct)}`}>{pct(previewRow.pct)}</span>
+            {previewRow.up != null && previewRow.down != null && (
               <span className="num hidden shrink-0 text-[10px] text-muted sm:inline">
-                <span className="text-up">{activeRow.up}</span>/<span className="text-down">{activeRow.down}</span>
+                <span className="text-up">{previewRow.up}</span>/<span className="text-down">{previewRow.down}</span>
               </span>
             )}
-            {activeRow.limit_up ? (
+            {previewRow.limit_up ? (
               <span className="num shrink-0 rounded bg-gold/15 px-1 py-px text-[10px] text-gold">
-                {activeRow.limit_up}停
+                {previewRow.limit_up}停
               </span>
             ) : null}
-            {activeRow.leader && (
+            {previewRow.leader && (
               <button
                 type="button"
                 className="ml-auto flex max-w-[11rem] shrink-0 items-baseline gap-1 rounded bg-panel-2 px-1.5 py-0.5 text-[11px] hover:ring-1 hover:ring-gold/50"
                 onClick={() => {
-                  if (activeRow.leader) onOpenStock(activeRow.leader.code, activeRow.leader.name)
+                  if (previewRow.leader) onOpenStock(previewRow.leader.code, previewRow.leader.name)
                 }}
-                title={`点击查看领涨股 ${activeRow.leader.name} (${activeRow.leader.code})`}
+                title={`点击查看领涨股 ${previewRow.leader.name} (${previewRow.leader.code})`}
               >
                 <span className="shrink-0 text-[10px] text-muted">领</span>
-                <span className="truncate text-paper">{activeRow.leader.name}</span>
-                <span className={`num shrink-0 text-[10.5px] ${toneClass(activeRow.leader.pct)}`}>
-                  {pctCompact(activeRow.leader.pct)}
+                <span className="truncate text-paper">{previewRow.leader.name}</span>
+                <span className={`num shrink-0 text-[10.5px] ${toneClass(previewRow.leader.pct)}`}>
+                  {pctCompact(previewRow.leader.pct)}
                 </span>
               </button>
             )}

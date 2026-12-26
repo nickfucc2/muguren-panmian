@@ -143,3 +143,61 @@ def test_flow_api_returns_inflow_outflow_and_summary(monkeypatch):
         assert cdata["kind"] == "concept"
         assert cdata["inflow"][0]["name"] == "稀土永磁"
         assert cdata["outflow"][0]["name"] == "芯片产业链"
+        assert cdata["outflow"][0]["board_id"] == "cls80457"
+        assert cdata["outflow"][0]["board_source"] == "cls"
+
+
+def test_parse_cls_plate_stocks_filters_dedupes_and_caps():
+    payload = {
+        "code": 200,
+        "data": {
+            "stocks": [
+                {"secu_code": "sz300340", "secu_name": "科恒股份", "is_core": 0, "change": 0.2003, "last_px": 8.21, "cmc": 22e8},
+                {"secu_code": "sz300340", "secu_name": "科恒股份", "is_core": 0, "change": 0.2003, "last_px": 8.21, "cmc": 22e8},
+                {"secu_code": "sh600111", "secu_name": "北方稀土", "is_core": 1, "change": 0.015, "last_px": 25.0, "cmc": 900e8},
+                {"secu_code": "hk00700", "secu_name": "腾讯控股", "is_core": 1, "change": 0.02},
+                {"secu_code": "sz000831", "secu_name": "中国稀土", "is_core": 0, "change": -0.02, "last_px": 30.0},
+            ]
+        },
+    }
+    rows, truncated = plate_fund.parse_cls_plate_stocks(payload, limit=2)
+    assert truncated is True
+    assert [row["code"] for row in rows] == ["600111", "300340"]
+    assert rows[0]["name"] == "北方稀土"
+    assert rows[0]["pct"] == 1.5
+    assert rows[1]["pct"] == 20.03
+
+
+def test_attach_board_targets_prefers_sw_and_ths_then_falls_back_to_cls():
+    import asyncio
+
+    class FakeHub:
+        board_meta = {
+            "sw1_801790": {"name": "非银金融"},
+            "sw2_801791": {"name": "证券"},
+            "ths_300800": {"name": "稀土永磁"},
+            "ths_301200": {"name": "5G"},
+        }
+
+    hub = FakeHub()
+    ind = asyncio.run(
+        plate_fund._attach_board_targets(
+            hub,
+            "industry",
+            [_row("cls81990", "非银金融", 5e8), _row("cls81985", "证券", 3e8), _row("cls99999", "特色赛道", 1e8)],
+        )
+    )
+    assert ind[0]["board_id"] == "sw1_801790" and ind[0]["board_source"] == "sw"
+    assert ind[1]["board_id"] == "sw2_801791" and ind[1]["board_source"] == "sw"
+    assert ind[2]["board_id"] == "cls99999" and ind[2]["board_source"] == "cls"
+
+    con = asyncio.run(
+        plate_fund._attach_board_targets(
+            hub,
+            "concept",
+            [_row("cls80130", "稀土永磁", 13e8), _row("cls80555", "5G概念", -10e8), _row("cls80457", "芯片产业链", -145e8)],
+        )
+    )
+    assert con[0]["board_id"] == "ths_300800" and con[0]["board_source"] == "ths"
+    assert con[1]["board_id"] == "ths_301200" and con[1]["board_source"] == "ths"
+    assert con[2]["board_id"] == "cls80457" and con[2]["board_source"] == "cls"

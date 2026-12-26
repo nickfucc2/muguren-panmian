@@ -307,6 +307,10 @@ export interface FlowPlateRow {
   limit_up: number | null
   limit_down: number | null
   leader: FlowLeader | null
+  board_id?: string
+  board_kind?: "industry" | "concept"
+  board_name?: string
+  board_source?: "sw" | "ths" | "cls"
 }
 
 export interface FlowSummary {

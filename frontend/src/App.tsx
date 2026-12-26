@@ -7,7 +7,7 @@ import { SidePanel } from "./components/SidePanel"
 import { StockDrawer } from "./components/StockDrawer"
 import { StockTable } from "./components/StockTable"
 import { TopBar } from "./components/TopBar"
-import type { Board, Breadth, GlobalQuote, Indices, SearchHit, Selection, Session, Spec, StockList, Turnover } from "./types"
+import type { Board, Breadth, FlowPlateRow, GlobalQuote, Indices, SearchHit, Selection, Session, Spec, StockList, Turnover } from "./types"
 import { loadWatchlist, saveWatchlist } from "./watchlist"
 
 function messageOf(err: unknown) {
@@ -657,7 +657,9 @@ export default function App() {
             <span>
               {selection.id.startsWith("sw3_")
                 ? `当前是申万三级「${selection.name}」，不在左侧一级/二级榜里。`
-                : `当前是搜索到的板块「${selection.name}」，不在左侧榜单里。`}
+                : selection.id.startsWith("cls")
+                  ? `当前是财联社资金板块「${selection.name}」，不在左侧申万/同花顺榜里。`
+                  : `当前是搜索到的板块「${selection.name}」，不在左侧榜单里。`}
             </span>
             {canReturnFromLevel3 && returnBoard && (
               <button type="button" className="rounded-md bg-ink px-2 py-0.5 text-paper" onClick={restoreReturnBoard}>
@@ -736,6 +738,66 @@ export default function App() {
             session={session}
             board={selection ? { id: selection.id, name: selection.name } : null}
             onOpen={(code, name) => setDrawer({ code, name })}
+            onSelectFlowBoard={(row: FlowPlateRow) => {
+              const norm = (text: string) => text.replace(/\s+/g, "").toUpperCase()
+              const stripSuffix = (text: string) => norm(text).replace(/(?:概念股?|板块)$/, "") || norm(text)
+
+              let targetId = row.board_id || row.code
+              let targetKind: "industry" | "concept" = row.board_kind === "concept" ? "concept" : "industry"
+              let targetName = row.board_name || row.name
+
+              // If backend fell back to cls*, also check already-loaded frontend board lists for a match.
+              if (targetId.startsWith("cls")) {
+                const pool = targetKind === "industry" ? boardsByKind.current.industry : boardsByKind.current.concept
+                const key = norm(row.name)
+                const stripped = stripSuffix(row.name)
+                const hit =
+                  pool.find((item) => norm(item.name) === key) ||
+                  (targetKind === "concept" ? pool.find((item) => stripSuffix(item.name) === stripped) : undefined)
+                if (hit) {
+                  targetId = hit.id
+                  targetName = hit.name
+                  targetKind = hit.kind
+                }
+              }
+
+              setFocusCode(null)
+              setMode("board")
+              setLevel2Parent(null)
+              setLevel2Boards([])
+              setLevel2Error("")
+              setReturnBoard(null)
+
+              if (targetId.startsWith("sw1_")) {
+                if (kind !== "industry") {
+                  setKind("industry")
+                  const cached = boardsByKind.current.industry
+                  setBoards(cached)
+                  setBoardsLoading(cached.length === 0)
+                  setErrors((prev) => ({ ...prev, boards: "" }))
+                }
+                setLocateIndustry(targetId)
+                setLocateSeq((seq) => seq + 1)
+                setSelection({ id: targetId, name: targetName, kind: "industry", pinned: true })
+                return
+              }
+
+              if (targetId.startsWith("ths_")) {
+                setLocateIndustry(null)
+                if (kind !== "concept") {
+                  setKind("concept")
+                  const cached = boardsByKind.current.concept
+                  setBoards(cached)
+                  setBoardsLoading(cached.length === 0)
+                  setErrors((prev) => ({ ...prev, boards: "" }))
+                }
+                setSelection({ id: targetId, name: targetName, kind: "concept", pinned: true })
+                return
+              }
+
+              setLocateIndustry(null)
+              setSelection({ id: targetId, name: targetName, kind: targetKind, pinned: true })
+            }}
             onTabChange={setSideTab}
           />
           </div>
