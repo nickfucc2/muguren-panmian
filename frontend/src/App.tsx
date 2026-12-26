@@ -46,10 +46,6 @@ export default function App() {
   const [locateIndustry, setLocateIndustry] = useState<string | null>(null)
   const [locateSeq, setLocateSeq] = useState(0)
   const [sideTab, setSideTab] = useState("涨跌停")
-  const [returnBoard, setReturnBoard] = useState<{
-    selection: Selection
-    level2Parent: Board | null
-  } | null>(null)
   const [strategyCount, setStrategyCount] = useState(0)
   const [previewAuthLost, setPreviewAuthLost] = useState(false)
   const globalsRef = useRef<GlobalQuote[]>([])
@@ -59,23 +55,6 @@ export default function App() {
   const listKey = useRef("")
   const boardsByKind = useRef<{ industry: Board[]; concept: Board[] }>({ industry: [], concept: [] })
   const hotWide = sideTab === "热榜"
-  const onLevel3 = Boolean(selection?.id.startsWith("sw3_"))
-  const canReturnFromLevel3 = onLevel3 && Boolean(returnBoard)
-
-  const restoreReturnBoard = () => {
-    if (!returnBoard) return
-    setLocateIndustry(null)
-    setFocusCode(null)
-    setMode("board")
-    setKind(returnBoard.selection.kind)
-    setSelection(returnBoard.selection)
-    setLevel2Parent(returnBoard.level2Parent)
-    if (!returnBoard.level2Parent) {
-      setLevel2Boards([])
-      setLevel2Error("")
-    }
-    setReturnBoard(null)
-  }
   const indexEvery = session?.polls.indices
   const boardEvery = session?.polls.boards
   const stockEvery = session?.polls.stocks
@@ -298,7 +277,7 @@ export default function App() {
   useEffect(() => {
     if (mode !== "board" || boards.length === 0) return
     if (boards.some((item) => item.kind !== kind)) return
-    // 搜索 / 申万三级等钉住的选择不在左侧榜里，不要改回涨幅第一。
+    // 搜索或资金直达等钉住的选择不在左侧榜里，不要改回涨幅第一。
     if (selection?.pinned) return
     // 二级行不在一级榜里。不要因为选不中而改回涨幅第一的一级板块。
     if (level2Parent && kind === "industry") {
@@ -344,12 +323,14 @@ export default function App() {
           : mode === "strategy"
             ? "/api/stocks?scope=strategy"
             : `/api/stocks?scope=board&node=${boardId}`
+      let nextMs = stockEvery * 1000
       try {
         const res = await api<StockList>(path)
         if (!dead) {
           setStockData(res.data)
           setErrors((prev) => ({ ...prev, stocks: "" }))
           if (mode === "strategy") setStrategyCount((res.data.items || []).length)
+          if (res.data.themes_pending) nextMs = Math.min(nextMs, 2200)
         }
       } catch (err) {
         if (!dead) {
@@ -367,7 +348,7 @@ export default function App() {
       } finally {
         if (!dead) setStockLoading(false)
       }
-      if (!dead) timer = window.setTimeout(run, stockEvery * 1000)
+      if (!dead) timer = window.setTimeout(run, nextMs)
     }
     run()
     return () => {
@@ -461,7 +442,7 @@ export default function App() {
     }
   })
 
-  // 搜索个股后，右侧是申万三级成分，左侧列表里没有这一行；这时左侧高亮该股所属的申万一级。
+  // 搜索个股或从资金直达概念后，右侧板块可能不在左侧当前榜里；若已定位申万一级，则左侧高亮对应一级。
   const leftSelectedId = mode !== "board"
     ? null
     : selection && shownBoards.some((board) => board.id === selection.id)
@@ -520,7 +501,6 @@ export default function App() {
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")
-              setReturnBoard(null)
               const level1 = hit.parent_id && hit.parent_id.startsWith("sw1_")
                 ? hit.parent_id
                 : hit.board_id.startsWith("sw1_")
@@ -547,7 +527,6 @@ export default function App() {
           setMode("board")
           setKind(hit.kind)
           setLevel2Error("")
-          setReturnBoard(null)
           // 搜到申万二级时，带上一级父板块，方便左侧停在二级列表
           if (hit.kind === "industry" && hit.id.startsWith("sw2_") && hit.parent_id) {
             setLevel2Parent({
@@ -616,7 +595,6 @@ export default function App() {
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")
-              setReturnBoard(null)
               setSelection(null)
               setMode("board")
               setErrors((prev) => ({ ...prev, boards: "" }))
@@ -628,7 +606,6 @@ export default function App() {
               setLevel2Parent(board)
               setLevel2Boards([])
               setLevel2Error("")
-              setReturnBoard(null)
               setSelection({ id: board.id, name: board.name, kind: "industry" })
             }}
             onBack={() => {
@@ -639,14 +616,12 @@ export default function App() {
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")
-              setReturnBoard(null)
             }}
             onSelect={(board) => {
               setLocateIndustry(null)
               setFocusCode(null)
               setMode("board")
               setKind(board.kind)
-              setReturnBoard(null)
               setSelection({ id: board.id, name: board.name, kind: board.kind })
             }}
           />
@@ -655,17 +630,10 @@ export default function App() {
         {selection?.pinned && mode === "board" && !boards.some((board) => board.id === selection.id) && !level2Boards.some((board) => board.id === selection.id) && (
           <div className="mb-1 flex flex-wrap items-center gap-2 text-[12px] text-muted">
             <span>
-              {selection.id.startsWith("sw3_")
-                ? `当前是申万三级「${selection.name}」，不在左侧一级/二级榜里。`
-                : selection.id.startsWith("cls")
-                  ? `当前是财联社资金板块「${selection.name}」，不在左侧申万/同花顺榜里。`
-                  : `当前是搜索到的板块「${selection.name}」，不在左侧榜单里。`}
+              {selection.id.startsWith("cls")
+                ? `当前是财联社资金板块「${selection.name}」，不在左侧申万/同花顺榜里。`
+                : `当前是搜索到的板块「${selection.name}」，不在左侧榜单里。`}
             </span>
-            {canReturnFromLevel3 && returnBoard && (
-              <button type="button" className="rounded-md bg-ink px-2 py-0.5 text-paper" onClick={restoreReturnBoard}>
-                返回 {returnBoard.selection.name}
-              </button>
-            )}
           </div>
         )}
         <div className="flex min-h-0 flex-1 flex-col">
@@ -697,28 +665,12 @@ export default function App() {
           onOpen={(code, name) => setDrawer({ code, name })}
           onToggleStar={toggleStar}
           onExplain={() => setShowSpec(true)}
-          backLabel={canReturnFromLevel3 && returnBoard ? `返回 ${returnBoard.selection.name}` : null}
-          onBackBoard={canReturnFromLevel3 ? restoreReturnBoard : undefined}
-          onSelectLevel3={(id, name) => {
-            setFocusCode(null)
-            setMode("board")
-            setKind("industry")
-            // 从一级/二级点进三级时记住来源；三级之间互点不覆盖返回目标
-            if (selection && !selection.id.startsWith("sw3_")) {
-              setReturnBoard({ selection, level2Parent })
-            }
-            setLevel2Parent(null)
-            setLevel2Boards([])
-            setLevel2Error("")
-            setSelection({ id, name, kind: "industry", pinned: true })
-          }}
           onSelectTheme={(id, name) => {
             setFocusCode(null)
             setMode("board")
             setLevel2Parent(null)
             setLevel2Boards([])
             setLevel2Error("")
-            setReturnBoard(null)
             if (kind !== "concept") {
               setKind("concept")
               const cached = boardsByKind.current.concept
@@ -766,7 +718,6 @@ export default function App() {
               setLevel2Parent(null)
               setLevel2Boards([])
               setLevel2Error("")
-              setReturnBoard(null)
 
               if (targetId.startsWith("sw1_")) {
                 if (kind !== "industry") {

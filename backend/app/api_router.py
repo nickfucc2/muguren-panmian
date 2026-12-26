@@ -141,14 +141,14 @@ def build_api_router(hub_of: HubGetter) -> APIRouter:
         if scope == "market":
             # 快照里已经是公开字段，并且去掉了逐只适配度拆解。
             return ok(data, stale, data.get("source") or "")
-        await attach_stock_themes(
+        themes_pending = await attach_stock_themes(
             hub_of(request),
             data.get("items") or [],
             scope=scope,
             node=data.get("node"),
             board_name=data.get("name") if scope == "board" else None,
         )
-        payload = {**data, "items": [stock_public(row) for row in data["items"]]}
+        payload = {**data, "items": [stock_public(row) for row in data["items"]], "themes_pending": themes_pending}
         if scope == "strategy" and "strategy" in data:
             payload["strategy"] = data["strategy"]
         return ok(payload, stale, data.get("source") or "")

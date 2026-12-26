@@ -87,7 +87,6 @@ from app.parsers import (
     shenwan_family,
     shenwan_level1_nodes,
     shenwan_level2_children,
-    shenwan_level3_nodes,
     summarize_moves,
     summarize_shenwan_board,
     tencent_symbol,
@@ -231,11 +230,6 @@ class Hub:
         self.ths_leader_pages: dict[str, tuple[float, list]] = {}
         self.ths_member_tasks: dict[str, asyncio.Task] = {}
         self.concept_board_gen = 0
-        # code -> {"id": "sw3_...", "name": "..."}
-        self.sw3_map: dict[str, dict[str, str]] = {}
-        self.sw3_by_name: dict[str, str] = {}
-        self.sw3_family_at: dict[str, float] = {}
-        self.sw3_tasks: dict[str, asyncio.Task] = {}
         self.ths_history: dict[str, tuple[float, list, list]] = {}
         self.ths_hexin: tuple[float, str] | None = None
         self.ths_concepts: list[dict] = []
@@ -1807,16 +1801,17 @@ async def _save_themes_later(hub: Hub, tasks: set[asyncio.Task]) -> None:
     _write_theme_disk(hub)
 
 
-async def _ensure_theme_membership(hub: Hub, codes: list[str], budget: float) -> None:
-    """补齐股票到同花顺概念的归属。budget 到了就返回，没完成的请求继续在后台跑。"""
+THEME_PRIORITY_HEAD = 40
+
+
+async def _ensure_theme_membership(hub: Hub, codes: list[str], budget: float) -> bool:
+    """补齐股票到同花顺概念的归属。优先等待前排（第一屏）股票，其余在后台补齐。"""
     _load_theme_disk(hub)
     now = time.monotonic()
-    pending: list[asyncio.Task] = []
-    seen: set[str] = set()
-    for code in codes:
-        if code in seen:
-            continue
-        seen.add(code)
+    unique = list(dict.fromkeys(codes))
+    head_pending: list[asyncio.Task] = []
+    tail_pending: list[asyncio.Task] = []
+    for idx, code in enumerate(unique):
         cached = hub.theme_members.get(code)
         if cached and now - cached[0] < THEME_MEMBER_TTL:
             continue
@@ -1826,36 +1821,44 @@ async def _ensure_theme_membership(hub: Hub, codes: list[str], budget: float) ->
         if task is None or task.done():
             task = asyncio.create_task(_load_one_theme(hub, code), name=f"theme-{code}")
             hub.theme_tasks[code] = task
-        pending.append(task)
-    if not pending:
-        return
-    if budget > 0:
-        done, not_done = await asyncio.wait(pending, timeout=budget)
+        if idx < THEME_PRIORITY_HEAD:
+            head_pending.append(task)
+        else:
+            tail_pending.append(task)
+    if not head_pending and not tail_pending:
+        return False
+    if budget > 0 and head_pending:
+        done, not_done = await asyncio.wait(head_pending, timeout=budget)
     else:
-        done, not_done = set(), set(pending)
+        done, not_done = set(), set(head_pending)
     if done:
         _write_theme_disk(hub)
-    if not_done:
-        asyncio.create_task(_save_themes_later(hub, set(not_done)))
+    remaining = set(not_done) | set(tail_pending)
+    if remaining:
+        asyncio.create_task(_save_themes_later(hub, remaining))
+    return bool(not_done)
 
 
 def _theme_fetch_budget(hub: Hub, codes: list[str]) -> float:
-    """冷启动多等一会儿，让第一屏能填上题材；之后报价刷新不再被概念页拖住。"""
+    """前排缺失多时给足等待预算让第一屏尽量填满；已齐则 0 等待。"""
     _load_theme_disk(hub)
     now = time.monotonic()
-    unique = list(dict.fromkeys(codes))
-    if not unique:
+    head = list(dict.fromkeys(codes))[:THEME_PRIORITY_HEAD]
+    if not head:
         return 0.0
-    cached_n = 0
-    for code in unique:
+    missing = 0
+    for code in head:
         cached = hub.theme_members.get(code)
         if cached and now - cached[0] < THEME_MEMBER_TTL:
-            cached_n += 1
-    if cached_n == len(unique):
+            continue
+        if hub.theme_fail_until.get(code, 0) > now:
+            continue
+        missing += 1
+    if missing == 0:
         return 0.0
-    if cached_n == 0:
-        return 5.0
-    return 0.25
+    if missing >= max(6, len(head) // 3):
+        return 3.5
+    return 0.8
 
 
 async def _concept_catalog(hub: Hub) -> list[dict]:
@@ -1870,7 +1873,7 @@ def theme_board_context(scope: str, node: str | None, listed_name: str | None, c
     if scope not in {"board", "codes"}:
         return None
     node = str(node or "")
-    if not node.startswith(("sw1_", "sw2_", "sw3_", "ths_", "gn_", "chgn_")):
+    if not node.startswith(("sw1_", "sw2_", "ths_", "gn_", "chgn_", "cls")):
         return None
     name = ""
     if scope == "board":
@@ -1900,24 +1903,23 @@ async def attach_stock_themes(
     board_name: str | None = None,
     fetch_budget: float | None = None,
     fetch_missing: bool = True,
-) -> None:
-    """给成分股挂上同花顺题材：先留相关和今日涨幅最高，再按涨幅补到最多三条。失败时留空。"""
+) -> bool:
+    """给成分股挂上同花顺题材：优先非水标签及相关/最热，不足用 F10 核心顺序兜底。返回前排是否仍在补齐。"""
     if not rows:
-        return
+        return False
+    pending = False
     try:
         codes = [str(row.get("code") or "") for row in rows if CODE_RE.fullmatch(str(row.get("code") or ""))]
         catalog_task = asyncio.create_task(_concept_catalog(hub))
         if fetch_missing:
             budget = _theme_fetch_budget(hub, codes) if fetch_budget is None else fetch_budget
-            await _ensure_theme_membership(hub, codes, budget)
+            pending = await _ensure_theme_membership(hub, codes, budget)
         else:
             _load_theme_disk(hub)
         try:
             catalog = await catalog_task
         except Exception:
             catalog = []
-        if not catalog:
-            return
         board = theme_board_context(scope, node, board_name, catalog, hub.board_meta.get(str(node or "")))
         now = time.monotonic()
         for row in rows:
@@ -1933,7 +1935,8 @@ async def attach_stock_themes(
             row["theme_tags"] = theme["tags"]
             row["theme_others"] = theme["others"]
     except Exception:
-        return
+        return False
+    return pending
 
 
 def _pulse_ttls(info: dict) -> tuple[float, float]:
@@ -2786,9 +2789,7 @@ async def _watch_adapt_contexts(hub: Hub, codes: list[str], preferred_node: str 
         try:
             preferred_node = clean_node(preferred_node)
             kind = node_kind(preferred_node)
-            if kind == "industry" and preferred_node.startswith("sw3_"):
-                await _ensure_sw3_board(hub, preferred_node)
-            elif kind == "industry" and preferred_node.startswith("sw2_"):
+            if kind == "industry" and preferred_node.startswith("sw2_"):
                 family = shenwan_family(preferred_node)
                 if family:
                     await get_boards(hub, "industry", parent=f"sw1_{family}000")
@@ -2836,11 +2837,6 @@ async def _watch_adapt_contexts(hub: Hub, codes: list[str], preferred_node: str 
             }
             continue
         sw1 = sw1_map.get(code)
-        if not sw1:
-            hit = hub.sw3_map.get(code) or {}
-            family = shenwan_family(hit.get("id") or "")
-            if family:
-                sw1 = f"sw1_{family}000"
         if not sw1:
             continue
         meta = hub.board_meta.get(sw1) or {}
@@ -2968,98 +2964,6 @@ def _summary(rows: list[dict], pools: dict | None) -> dict:
     }
 
 
-async def _load_level3_family(hub: Hub, family: str | None) -> None:
-    """只拉一个申万一级下面的三级成分。全市场那一档不在个股请求里等。"""
-    catalog = await _load_catalog(hub)
-    nodes = shenwan_level3_nodes(catalog)
-    if family:
-        nodes = [row for row in nodes if shenwan_family(str(row.get("id") or "")) == family]
-        if not nodes:
-            raise UpstreamError("申万三级", "这个行业没有申万三级")
-    semaphore = asyncio.Semaphore(6)
-    loaded = 0
-
-    async def load(node: dict):
-        nonlocal loaded
-        async with semaphore:
-            try:
-                stocks, _truncated = await _sina_stocks(hub, node["id"], 2, 100, "symbol")
-            except UpstreamError:
-                return
-            if not stocks:
-                return
-            loaded += 1
-            name = str(node.get("name") or "")
-            node_id = str(node.get("id") or "")
-            if name and node_id:
-                hub.sw3_by_name[name] = node_id
-            for stock in stocks:
-                code = stock.get("code")
-                if code and name and node_id and code not in hub.sw3_map:
-                    hub.sw3_map[code] = {"id": node_id, "name": name}
-
-    await asyncio.gather(*(load(node) for node in nodes))
-    if family:
-        if loaded < max(1, len(nodes) // 2):
-            raise UpstreamError("申万三级", "三级成分不完整，没有写入细分")
-        hub.sw3_family_at[family] = time.monotonic()
-        return
-    if loaded < 250 or len(hub.sw3_map) < 2500:
-        raise UpstreamError("申万三级", "三级成分不完整，没有写入细分")
-    hub.sw3_family_at["*"] = time.monotonic()
-
-
-async def _ensure_sw3_board(hub: Hub, node: str) -> None:
-    if node in hub.board_meta:
-        return
-    catalog = await _load_catalog(hub)
-    nodes = shenwan_level3_nodes(catalog)
-    hit = next((row for row in nodes if row.get("id") == node), None)
-    if hit is None:
-        raise UpstreamError("申万三级", "没有这个申万三级")
-    board = {
-        "id": hit["id"],
-        "name": hit["name"],
-        "kind": "industry",
-        "source": "申万三级（2021）",
-        "standard": "申万2021三级",
-        "stat_note": "申万三级成分涨幅简单平均",
-        "level": 3,
-        "pct": None,
-        "note": "申万三级成分涨幅简单平均",
-    }
-    _remember_board(hub, board)
-
-
-async def _shenwan_level3_by_code(hub: Hub, family: str | None) -> dict[str, dict[str, str]]:
-    """股票代码到申万2021三级 id/名称。同一级的对照缓存 6 小时。"""
-    key = family or "*"
-    fresh = hub.sw3_family_at.get(key)
-    if fresh and time.monotonic() - fresh < 6 * 3600:
-        return hub.sw3_map
-    task = hub.sw3_tasks.get(key)
-    if task is None or task.done():
-        task = asyncio.create_task(_load_level3_family(hub, family))
-        hub.sw3_tasks[key] = task
-    await task
-    return hub.sw3_map
-
-
-async def _attach_level3(hub: Hub, rows: list[dict], node: str | None) -> None:
-    family = shenwan_family(node) if node and str(node).startswith("sw") else None
-    if family is None:
-        mapping = hub.sw3_map
-    else:
-        try:
-            mapping = await _shenwan_level3_by_code(hub, family)
-        except (UpstreamError, ValueError):
-            mapping = hub.sw3_map
-    for row in rows:
-        hit = mapping.get(row["code"]) or {}
-        row["industry_name"] = hit.get("name") or ""
-        row["industry_id"] = hit.get("id") or ""
-
-
 async def get_stock_list(
     hub: Hub,
     *,
@@ -3085,11 +2989,6 @@ async def get_stock_list(
 
     async def factory():
         truncated = False
-        early_level3: asyncio.Task | None = None
-        if scope == "board" and node and str(node).startswith("sw"):
-            family = shenwan_family(node)
-            if family:
-                early_level3 = asyncio.create_task(_shenwan_level3_by_code(hub, family))
         if scope == "codes":
             wanted = codes or []
             if not wanted:
@@ -3158,9 +3057,7 @@ async def get_stock_list(
         else:
             contexts = None
             if scope == "board" and node:
-                if str(node).startswith("sw3_"):
-                    await _ensure_sw3_board(hub, node)
-                elif str(node).startswith("sw2_"):
+                if str(node).startswith("sw2_"):
                     family = shenwan_family(node)
                     if family:
                         await get_boards(hub, "industry", parent=f"sw1_{family}000")
@@ -3175,9 +3072,7 @@ async def get_stock_list(
             if scope == "market":
                 rows, truncated = await _market_base_rows(hub, str(node))
             else:
-                if str(node).startswith("sw3_"):
-                    pages = 4
-                elif str(node).startswith("sw"):
+                if str(node).startswith("sw"):
                     pages = 8
                 else:
                     pages = 4
@@ -3251,10 +3146,6 @@ async def get_stock_list(
                         "暂时对不上申万一级均涨幅，适配度只按个股可得字段计算。"
                         "成交额序按当前结果排名。量比来自腾讯行情。"
                     )
-            elif str(node).startswith("sw3_") and truncated:
-                slice_note = "申万三级成分较多，这里最多展示前 400 只。量比来自腾讯行情。"
-            elif str(node).startswith("sw3_"):
-                slice_note = "成分股按申万三级节点拉取，量比来自腾讯行情。"
             elif str(node).startswith("sw2_") and truncated:
                 slice_note = "申万二级成分较多，这里最多展示前 800 只。量比来自腾讯行情。"
             elif str(node).startswith("sw2_"):
@@ -3292,12 +3183,6 @@ async def get_stock_list(
             node if scope == "board" else None,
             contexts=contexts if scope in {"codes", "market"} else None,
         )
-        await _attach_level3(hub, rows, node if scope in {"board", "codes"} else None)
-        if early_level3 is not None:
-            try:
-                await early_level3
-            except (UpstreamError, ValueError):
-                pass
         summary = _summary(rows, pools)
         summary["vs_open"] = summary["vs_open"] if scope == "board" else None
         if scope == "codes":
@@ -5014,32 +4899,12 @@ async def _attach_stock_boards(hub: Hub, stocks: list[dict]) -> list[dict]:
     except UpstreamError:
         return stocks
     sw1_map = _code_to_sw1(hub)
-    families: set[str] = set()
-    for stock in stocks:
-        sw1 = sw1_map.get(stock.get("code") or "")
-        family = shenwan_family(sw1 or "")
-        if family:
-            families.add(family)
-    for family in families:
-        try:
-            await _shenwan_level3_by_code(hub, family)
-        except UpstreamError:
-            continue
     enriched = []
     for stock in stocks:
         item = dict(stock)
         code = item.get("code") or ""
-        sw3 = hub.sw3_map.get(code) if code else None
         sw1 = sw1_map.get(code) if code else None
-        if sw3 and sw3.get("id"):
-            item["board_id"] = sw3["id"]
-            item["board_name"] = sw3.get("name") or sw3["id"]
-            item["board_kind"] = "industry"
-            item["board_path"] = f"申万三级 · {item['board_name']}"
-            if sw1:
-                item["parent_id"] = sw1
-                item["parent_name"] = (hub.board_meta.get(sw1) or {}).get("name") or ""
-        elif sw1:
+        if sw1:
             meta = hub.board_meta.get(sw1) or {}
             item["board_id"] = sw1
             item["board_name"] = meta.get("name") or sw1
@@ -5056,8 +4921,6 @@ def _board_search_label(row: dict) -> str:
         return "申万一级"
     if nid.startswith("sw2_") or "申万二级" in path:
         return "申万二级"
-    if nid.startswith("sw3_") or "申万三级" in path:
-        return "申万三级"
     if (row.get("kind") or node_kind(nid)) == "concept" or nid.startswith(("ths_", "gn_", "chgn_")):
         return "概念"
     return "板块"
@@ -5113,22 +4976,24 @@ async def search(hub: Hub, query: str) -> dict:
             rank = 4
         else:
             return (99, 9, name)
-        # 优先：概念 / 二级 / 一级 / 三级
+        # 优先：概念 / 申万二级 / 申万一级
         if nid.startswith(("ths_", "gn_", "chgn_")) or row.get("kind") == "concept":
             kind_rank = 0
         elif nid.startswith("sw2_"):
             kind_rank = 1
         elif nid.startswith("sw1_"):
             kind_rank = 2
-        elif nid.startswith("sw3_"):
-            kind_rank = 4
         else:
             kind_rank = 3
         return (rank, kind_rank, name)
 
     candidates = []
     for row in list(catalog) + list(concept_rows or []):
-        hay = [row.get("name") or "", row.get("pinyin") or "", row.get("initials") or "", row.get("id") or ""]
+        nid = str(row.get("id") or "")
+        path = str(row.get("path") or "")
+        if nid.startswith("sw3_") or "申万三级" in path:
+            continue
+        hay = [row.get("name") or "", row.get("pinyin") or "", row.get("initials") or "", nid]
         if any(lowered in str(item).lower() for item in hay if item):
             candidates.append(row)
     candidates.sort(key=match_score)

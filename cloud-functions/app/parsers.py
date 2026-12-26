@@ -716,17 +716,6 @@ SHENWAN_2021_LEVEL2_MARKERS = frozenset({
     "白酒Ⅱ",
     "IT服务Ⅱ",
 })
-# 2021 版三级才有的名称。用来确认目录不是新浪自有行业。
-SHENWAN_2021_LEVEL3_MARKERS = frozenset({
-    "铜",
-    "铝",
-    "黄金",
-    "锂",
-    "磁性材料",
-    "医美服务",
-})
-
-
 def is_shenwan_2021_level1(names: set[str]) -> bool:
     if not names or names - SHENWAN_2021_LEVEL1:
         return False
@@ -746,25 +735,8 @@ def shenwan_level1_nodes(catalog_rows: list[dict]) -> list[dict]:
     return picked
 
 
-def shenwan_level3_nodes(catalog_rows: list[dict]) -> list[dict]:
-    picked = []
-    for row in catalog_rows:
-        node_id = str(row.get("id") or "")
-        path = str(row.get("path") or "")
-        if node_id.startswith("sw3_") and "申万三级" in path:
-            picked.append(row)
-    names = {str(row.get("name") or "") for row in picked}
-    if (
-        not 280 <= len(picked) <= 380
-        or not SHENWAN_2021_LEVEL3_MARKERS <= names
-        or "玻璃行业" in names
-    ):
-        raise ValueError("板块目录不是申万2021三级")
-    return picked
-
-
 def shenwan_family(node_id: str) -> str | None:
-    matched = re.fullmatch(r"sw[123]_(\d{6})", node_id or "")
+    matched = re.fullmatch(r"sw[12]_(\d{6})", node_id or "")
     if not matched:
         return None
     family = matched.group(1)[:3]
@@ -843,7 +815,7 @@ def expand_truncated_sw2(label: str, official_names: set[str]) -> str:
 
 
 def node_kind(node_id: str) -> str | None:
-    if node_id.startswith(("sw1_", "sw2_", "sw3_")):
+    if node_id.startswith(("sw1_", "sw2_")):
         return "industry"
     if node_id.startswith(("ths_", "gn_", "chgn_", "cls")):
         return "concept"
@@ -936,21 +908,60 @@ def _theme_tag(item: dict, role: str) -> dict:
 
 THEME_TAG_LIMIT = 3
 
+# 指数编制/交易属性/宽泛持股/区域改革类标签：短线辨识度低，降权到最后兜底。
+_NOISE_THEME_EXACT = {
+    "融资融券",
+    "转融券标的",
+    "沪股通",
+    "深股通",
+    "标普道琼斯A股",
+    "MSCI概念",
+    "富时罗素概念",
+    "富时罗素概念股",
+    "证金持股",
+    "汇金持股",
+    "高股息精选",
+    "破净股",
+    "百元股",
+    "昨日涨停",
+    "昨日连板",
+    "昨日首板",
+    "中字头股票",
+    "参股新三板",
+    "参股券商",
+    "参股保险",
+    "参股银行",
+    "参股期货",
+    "新股与次新股",
+    "注册制次新股",
+    "核准制次新股",
+    "国企改革",
+    "央企国企改革",
+    "地方国企改革",
+}
+_NOISE_THEME_RE = re.compile(
+    r"^(?:同花顺|HS300|上证\d+|深证\d+|沪深\d+|中证\d+|创业板\d+|科创\d+)|(?:国企改革|自贸区)$"
+)
+
+
+def is_noise_theme(name: str) -> bool:
+    text = (name or "").strip()
+    if not text:
+        return True
+    return text in _NOISE_THEME_EXACT or bool(_NOISE_THEME_RE.search(text))
+
 
 def primary_theme(concepts: list[dict], catalog: list[dict], board: dict | None = None) -> dict | None:
-    """题材最多给出三条同花顺概念：先保留相关和今日涨幅最高，再按涨幅补其余。
-
-    concepts 来自 F10，catalog 是概念榜（含今日涨幅）。
-    board 是当前左侧板块的 id/名称。自选没选板块、全市场、策略选股没有板块，先放涨幅最高，再按涨幅补。
-    相关：同名优先，其次是正在看的这条概念，再其次是名称互相包含；同一档里取今日涨幅更高的。
-    相关和最热是同一个概念时只留一条，role 为 both。对不上今日涨幅榜的不参与评选，也不为凑数排到有涨幅的前面。
-    涨幅相同则保持概念页上的先后。有涨幅的概念不足 3 个时，tags 只放实际个数。没放进格子的题材在 others。
+    """题材最多给出三条同花顺概念：
+    1. 优先从非水标签里选「相关」和「今日最热」，再按今日涨幅补足；
+    2. 不足三条（或对不上今日涨幅榜）时，按同花顺 F10 原生核心顺序补足，避免大面积空白；
+    3. 指数编制/融资融券/沪深股通等水标签降权，只有该股没有其他核心题材时才用于兜底。
     """
-    if not concepts or not catalog:
+    if not concepts:
         return None
     by_id: dict[str, dict] = {}
     by_name: dict[str, dict] = {}
-    for row in catalog:
+    for row in catalog or []:
         if not isinstance(row, dict):
             continue
         pct = row.get("pct")
@@ -965,59 +976,135 @@ def primary_theme(concepts: list[dict], catalog: list[dict], board: dict | None 
             by_id[cid] = row
         if name and name not in by_name:
             by_name[name] = row
-    resolved: list[dict] = []
-    seen: set[str] = set()
-    unmatched: list[str] = []
+
+    resolved_core: list[dict] = []
+    resolved_noise: list[dict] = []
+    fallback_core: list[dict] = []
+    fallback_noise: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_names: set[str] = set()
+
     for item in concepts:
         if not isinstance(item, dict):
             continue
         cid = str(item.get("cid") or "").strip()
         name = str(item.get("name") or "").strip()
+        if not name:
+            continue
         hit = by_id.get(cid) or by_name.get(name)
-        if hit is None:
-            if name:
-                unmatched.append(name)
-            continue
-        concept_id = str(hit.get("id") or (f"ths_{cid}" if cid else ""))
-        concept_name = str(hit.get("name") or name).strip()
-        if not concept_id or not concept_name or concept_id in seen:
-            continue
-        seen.add(concept_id)
-        resolved.append({"id": concept_id, "name": concept_name, "pct": float(hit["pct"])})
-    if not resolved:
+        if hit is not None:
+            concept_id = str(hit.get("id") or (f"ths_{cid}" if cid else ""))
+            concept_name = str(hit.get("name") or name).strip()
+            if not concept_id or not concept_name or concept_id in seen_ids or concept_name in seen_names:
+                continue
+            seen_ids.add(concept_id)
+            seen_names.add(concept_name)
+            entry = {"id": concept_id, "name": concept_name, "pct": float(hit["pct"])}
+            # 如果用户当前正停在该概念板块上，即使它属于宽泛标签也不过滤。
+            on_this_board = _board_match_tier(entry, board) is not None
+            if is_noise_theme(concept_name) and not on_this_board:
+                resolved_noise.append(entry)
+            else:
+                resolved_core.append(entry)
+        else:
+            concept_id = f"ths_{cid}" if cid else ""
+            if (concept_id and concept_id in seen_ids) or name in seen_names:
+                continue
+            if concept_id:
+                seen_ids.add(concept_id)
+            seen_names.add(name)
+            entry = {"id": concept_id, "name": name, "pct": None}
+            on_this_board = _board_match_tier(entry, board) is not None
+            if is_noise_theme(name) and not on_this_board:
+                fallback_noise.append(entry)
+            else:
+                fallback_core.append(entry)
+
+    tags: list[dict] = []
+    shown_names: set[str] = set()
+
+    def _pick_from_resolved(pool: list[dict]) -> list[dict]:
+        ordered = sorted(pool, key=lambda item: item["pct"], reverse=True)
+        hot = ordered[0]
+        matched = [(_board_match_tier(item, board), item) for item in pool]
+        matched = [(tier, item) for tier, item in matched if tier is not None]
+        relevant = None
+        if matched:
+            best = min(tier for tier, _item in matched)
+            candidates = [item for tier, item in matched if tier == best]
+            candidates.sort(key=lambda item: item["pct"], reverse=True)
+            relevant = candidates[0]
+        picked: list[dict] = []
+        if relevant and relevant["id"] != hot["id"]:
+            picked = [_theme_tag(relevant, "relevant"), _theme_tag(hot, "hot")]
+        elif relevant:
+            picked = [_theme_tag(hot, "both")]
+        else:
+            picked = [_theme_tag(hot, "hot")]
+        picked_ids = {tag["id"] for tag in picked}
+        for item in ordered:
+            if len(picked) >= THEME_TAG_LIMIT:
+                break
+            if item["id"] in picked_ids:
+                continue
+            picked.append(_theme_tag(item, "extra"))
+            picked_ids.add(item["id"])
+        return picked
+
+    if resolved_core:
+        tags = _pick_from_resolved(resolved_core)
+        shown_names.update(tag["name"] for tag in tags)
+
+    # 不足三条时，按 F10 原生核心顺序补足非水标签，避免空白或只剩一条。
+    if len(tags) < THEME_TAG_LIMIT and fallback_core:
+        # 如果还没选出相关标签，先从 fallback_core 里找匹配当前板块的。
+        has_relevant = any(tag["role"] in {"relevant", "both"} for tag in tags)
+        ordered_fb = list(fallback_core)
+        if not has_relevant and board:
+            matched_fb = [(_board_match_tier(item, board), i, item) for i, item in enumerate(ordered_fb)]
+            matched_fb = [entry for entry in matched_fb if entry[0] is not None]
+            if matched_fb:
+                matched_fb.sort(key=lambda entry: (entry[0], entry[1]))
+                rel_item = matched_fb[0][2]
+                ordered_fb = [rel_item] + [item for item in ordered_fb if item is not rel_item]
+                tags.insert(0, _theme_tag(rel_item, "relevant"))
+                shown_names.add(rel_item["name"])
+        for item in ordered_fb:
+            if len(tags) >= THEME_TAG_LIMIT:
+                break
+            if item["name"] in shown_names:
+                continue
+            tags.append(_theme_tag(item, "extra"))
+            shown_names.add(item["name"])
+
+    # 只有在完全没有任何核心题材时，才用降权的水标签兜底。
+    if not tags:
+        if resolved_noise:
+            tags = _pick_from_resolved(resolved_noise)
+            shown_names.update(tag["name"] for tag in tags)
+        for item in fallback_noise:
+            if len(tags) >= THEME_TAG_LIMIT:
+                break
+            if item["name"] in shown_names:
+                continue
+            tags.append(_theme_tag(item, "extra"))
+            shown_names.add(item["name"])
+
+    if not tags:
         return None
-    ordered = sorted(resolved, key=lambda item: item["pct"], reverse=True)
-    hot = ordered[0]
-    matched = [(_board_match_tier(item, board), item) for item in resolved]
-    matched = [(tier, item) for tier, item in matched if tier is not None]
-    relevant = None
-    if matched:
-        best = min(tier for tier, _item in matched)
-        pool = [item for tier, item in matched if tier == best]
-        pool.sort(key=lambda item: item["pct"], reverse=True)
-        relevant = pool[0]
-    if relevant and relevant["id"] != hot["id"]:
-        tags = [_theme_tag(relevant, "relevant"), _theme_tag(hot, "hot")]
-    elif relevant:
-        tags = [_theme_tag(hot, "both")]
-    else:
-        tags = [_theme_tag(hot, "hot")]
-    shown_ids = {tag["id"] for tag in tags}
-    rest = [item for item in ordered if item["id"] not in shown_ids]
-    for item in rest:
-        if len(tags) >= THEME_TAG_LIMIT:
-            break
-        tags.append(_theme_tag(item, "extra"))
-        shown_ids.add(item["id"])
-    rest = [item for item in ordered if item["id"] not in shown_ids]
-    others = [{"name": item["name"], "pct": item["pct"]} for item in rest]
-    shown_names = {tag["name"] for tag in tags}
-    shown_names.update(item["name"] for item in others)
-    for name in unmatched:
-        if name in shown_names:
-            continue
-        shown_names.add(name)
-        others.append({"name": name, "pct": None})
+
+    others: list[dict] = []
+    for pool in (
+        sorted(resolved_core, key=lambda item: item["pct"], reverse=True),
+        fallback_core,
+        sorted(resolved_noise, key=lambda item: item["pct"], reverse=True),
+        fallback_noise,
+    ):
+        for item in pool:
+            if item["name"] in shown_names:
+                continue
+            shown_names.add(item["name"])
+            others.append({"name": item["name"], "pct": item["pct"]})
     return {"tags": tags, "others": others}
 
 

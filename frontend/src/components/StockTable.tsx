@@ -85,39 +85,39 @@ function ThemeCell({
   onSelect?: (id: string, name: string) => void
 }) {
   const tags = row.theme_tags || []
-  if (!tags.length) return <span>—</span>
-  const labeled = tags.length > 1
+  if (!tags.length) return <span className="text-muted/60">—</span>
   return (
-    <span className="inline-flex max-w-[9.5rem] flex-col items-start gap-px">
+    <span className="flex flex-wrap items-center gap-1 py-0.5" title={themeTitle(row)}>
       {tags.map((tag) => {
-        const label = tag.role === "relevant" ? "相关" : tag.role === "hot" ? "最热" : ""
-        const body = (
-          <>
-            {labeled && label ? (
-              <span className={`shrink-0 text-[10px] ${tag.role === "relevant" ? "text-gold" : "text-up"}`}>{label}</span>
-            ) : null}
-            <span className="truncate">{tag.name}</span>
-          </>
-        )
-        if (!onSelect) {
+        const isRel = tag.role === "relevant" || tag.role === "both"
+        const isHot = tag.role === "hot"
+        const pillClass = isRel
+          ? "border-gold/40 bg-gold/10 text-gold"
+          : isHot
+            ? "border-up/35 bg-up/10 text-paper"
+            : "border-line/70 bg-ink/60 text-paper/85"
+        const key = `${tag.role}-${tag.id || tag.name}`
+        if (!onSelect || !tag.id) {
           return (
-            <span key={`${tag.role}-${tag.id}`} className="inline-flex max-w-full items-baseline gap-1" title={themeTitle(row)}>
-              {body}
+            <span
+              key={key}
+              className={`inline-flex max-w-[6.5rem] items-center rounded border px-1.5 py-px text-[11px] leading-4 ${pillClass}`}
+            >
+              <span className="truncate">{tag.name}</span>
             </span>
           )
         }
         return (
           <button
-            key={`${tag.role}-${tag.id}`}
+            key={key}
             type="button"
-            className="inline-flex max-w-full items-baseline gap-1 text-left text-paper underline-offset-2 hover:underline"
-            title={themeTitle(row)}
+            className={`inline-flex max-w-[6.5rem] items-center rounded border px-1.5 py-px text-left text-[11px] leading-4 transition-colors hover:border-gold/70 hover:text-paper ${pillClass}`}
             onClick={(event) => {
               event.stopPropagation()
               onSelect(tag.id, tag.name)
             }}
           >
-            {body}
+            <span className="truncate">{tag.name}</span>
           </button>
         )
       })}
@@ -168,10 +168,7 @@ export function StockTable({
   onOpen,
   onToggleStar,
   onExplain,
-  onSelectLevel3,
   onSelectTheme,
-  backLabel,
-  onBackBoard,
   focusCode,
   onFocused,
 }: {
@@ -188,10 +185,7 @@ export function StockTable({
   onOpen: (code: string, name: string) => void
   onToggleStar: (code: string) => void
   onExplain: () => void
-  onSelectLevel3?: (id: string, name: string) => void
   onSelectTheme?: (id: string, name: string) => void
-  backLabel?: string | null
-  onBackBoard?: () => void
   focusCode?: string | null
   onFocused?: (code: string) => void
 }) {
@@ -278,7 +272,8 @@ export function StockTable({
   }
 
   const summary = list?.summary
-  const colSpan = columns.length + 4
+  const showStrategySource = mode === "strategy"
+  const colSpan = columns.length + (showStrategySource ? 4 : 3)
   const scoreCtx = {
     scope: mode === "watch" ? "codes" : mode === "market" ? "market" : mode === "strategy" ? "strategy" : "board",
     node: mode === "market" ? marketNode : mode === "board" ? list?.node || undefined : undefined,
@@ -310,11 +305,6 @@ export function StockTable({
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[13px]">
-          {mode === "board" && backLabel && onBackBoard && (
-            <button type="button" className="rounded-md bg-ink px-2 py-0.5 text-[12px] text-paper" onClick={onBackBoard}>
-              {backLabel}
-            </button>
-          )}
           <span>
             {mode === "watch" ? "自选" : mode === "strategy" ? "策略选股" : boardName || "个股"}
             {summary && (
@@ -378,7 +368,7 @@ export function StockTable({
           setVisibleCount((current) => (current >= rows.length ? current : current + RENDER_STEP))
         }}
       >
-        <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1240px]" : "min-w-[980px]"}`}>
+        <table className={`dense w-full border-collapse text-left text-[12px] ${moreCols ? "min-w-[1140px]" : "min-w-[780px]"}`}>
           <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
             <tr>
               <th className="font-normal"> </th>
@@ -402,15 +392,14 @@ export function StockTable({
                 )
               })}
               <th className="font-normal" title="只有今日涨停池提供连板和几天几板">连板</th>
+              {showStrategySource && (
+                <th className="font-normal" title="命中策略的申万一级来源板块">
+                  来源板块
+                </th>
+              )}
               <th
                 className="font-normal"
-                title={mode === "strategy" ? "命中策略的申万一级来源板块" : "申万2021三级。对不上的留空，不用当前板块名，也不用涨停池里的二级简称"}
-              >
-                {mode === "strategy" ? "来源板块" : "申万三级"}
-              </th>
-              <th
-                className="font-normal"
-                title="最多放三个同花顺概念：相关是和当前板块对得上的（同名优先），最热是今日涨幅最高的。同一个只显示一次。其余名额按今日涨幅从高到低补。自选、全市场和策略没有当前板块时先放最热，再按涨幅补。没有今日涨幅的不排到有涨幅的前面。不足三个就显示实际个数。其余题材见悬停。"
+                title="最多放三个核心同花顺概念（自动降权融资融券、沪深股通、指数编制等宽泛标签）：金色为当前板块相关，红框为今日最热，不足时按同花顺 F10 核心顺序补齐。悬停查看全部题材。"
               >
                 题材
               </th>
@@ -442,31 +431,17 @@ export function StockTable({
                   <td key={column.key}>{cell(row, column.key, scoreCtx)}</td>
                 ))}
                 <td className="text-gold">{row.limit_text || "—"}</td>
-                <td className="text-muted">
-                  {mode === "strategy" ? (
-                    row.compare_board ? (
+                {showStrategySource && (
+                  <td className="text-muted">
+                    {row.compare_board ? (
                       <span title={row.strategy_board_zt != null ? `板块涨停 ${row.strategy_board_zt}` : undefined}>
                         {row.compare_board}
                       </span>
                     ) : (
                       "—"
-                    )
-                  ) : row.industry_name && row.industry_id && onSelectLevel3 ? (
-                    <button
-                      type="button"
-                      className="text-left text-paper underline-offset-2 hover:underline"
-                      title="打开这个申万三级成分"
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        onSelectLevel3(row.industry_id!, row.industry_name)
-                      }}
-                    >
-                      {row.industry_name}
-                    </button>
-                  ) : (
-                    row.industry_name || "—"
-                  )}
-                </td>
+                    )}
+                  </td>
+                )}
                 <td className="text-muted">
                   <ThemeCell row={row} onSelect={onSelectTheme} />
                 </td>

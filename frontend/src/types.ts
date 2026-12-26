@@ -189,6 +189,7 @@ export interface StockList {
   items: Stock[]
   source: string
   strategy?: StrategyMeta
+  themes_pending?: boolean
 }
 
 export interface Detail {

@@ -6,7 +6,6 @@ function hitLabel(hit: SearchHit): string {
   if (hit.label) return hit.label
   if (hit.path?.includes("申万一级")) return "申万一级"
   if (hit.path?.includes("申万二级")) return "申万二级"
-  if (hit.path?.includes("申万三级")) return "申万三级"
   if (hit.kind === "industry") return "申万"
   return "概念"
 }

@@ -4,6 +4,7 @@ from app.parsers import (
     expand_truncated_sw2,
     board_text,
     days_boards_text,
+    is_noise_theme,
     is_shenwan_2021_level1,
     market_of,
     node_kind,
@@ -19,7 +20,6 @@ from app.parsers import (
     shenwan_family,
     shenwan_level1_nodes,
     shenwan_level2_children,
-    shenwan_level3_nodes,
     summarize_shenwan_board,
     parse_ths_concept_stocks,
     parse_ths_gn_section,
@@ -382,7 +382,7 @@ def test_primary_theme_is_highest_gain_concept_not_industry():
     catalog = [
         {"id": "ths_301496", "name": "白酒概念", "pct": 1.2},
         {"id": "ths_306750", "cid": "306750", "name": "超级品牌", "pct": 4.5},
-        {"id": "sw3_850101", "name": "白酒", "pct": 9.9},
+        {"id": "sw2_270100", "name": "白酒", "pct": 9.9},
     ]
     def roles(theme):
         return [(tag["role"], tag["name"]) for tag in theme["tags"]]
@@ -394,7 +394,7 @@ def test_primary_theme_is_highest_gain_concept_not_industry():
     assert theme["others"] == [
         {"name": "国企改革", "pct": None},
     ]
-    # 相关和最热不是同一个：两行都留。同名优先于编号。没有涨幅的概念不拿来凑第三个。
+    # 相关和最热不是同一个：两行都留。同名优先于编号。降权水标签（国企改革）不拿来凑第三个。
     on_baijiu = primary_theme(concepts, catalog, {"id": "ths_301496", "name": "白酒概念"})
     assert roles(on_baijiu) == [("relevant", "白酒概念"), ("hot", "超级品牌")]
     assert on_baijiu["others"] == [{"name": "国企改革", "pct": None}]
@@ -443,12 +443,17 @@ def test_primary_theme_is_highest_gain_concept_not_industry():
         [{"id": "ths_301496", "name": "白酒概念", "pct": -0.4}],
     )
     assert by_name["tags"][0]["id"] == "ths_301496"
-    assert primary_theme(concepts, []) is None
+    # 目录为空时仍按同花顺 F10 非水核心题材兜底，避免大面积空白。
+    empty_cat = primary_theme(concepts, [])
+    assert roles(empty_cat) == [("extra", "白酒概念"), ("extra", "超级品牌")]
+    assert empty_cat["others"] == [{"name": "国企改革", "pct": None}]
     assert primary_theme([], catalog) is None
-    assert primary_theme([{"cid": "309034", "name": "国企改革"}], catalog) is None
+    # 只有水标签时用它兜底，不返回空白。
+    only_noise = primary_theme([{"cid": "309034", "name": "国企改革"}], catalog)
+    assert roles(only_noise) == [("extra", "国企改革")]
 
 
-def test_primary_theme_fills_to_three_by_gain_and_skips_missing_pct():
+def test_primary_theme_fills_to_three_with_f10_fallback_and_demotes_noise():
     concepts = [
         {"cid": "1", "name": "电子身份证"},
         {"cid": "2", "name": "MLOps概念"},
@@ -509,7 +514,8 @@ def test_primary_theme_fills_to_three_by_gain_and_skips_missing_pct():
     ]
     assert [item["name"] for item in market["others"]] == ["数字货币", "电子身份证", "没有涨幅的概念"]
 
-    only_two = primary_theme(
+    # 不足三条时，用非水 F10 原生概念补足到三条（如华林证券类目未进涨幅榜的场景）。
+    filled = primary_theme(
         [
             {"cid": "1", "name": "电子身份证"},
             {"cid": "6", "name": "没有涨幅的概念"},
@@ -517,38 +523,30 @@ def test_primary_theme_fills_to_three_by_gain_and_skips_missing_pct():
         catalog,
         {"id": "ths_1", "name": "电子身份证"},
     )
-    assert roles(only_two) == [("both", "电子身份证")]
-    assert only_two["others"] == [{"name": "没有涨幅的概念", "pct": None}]
+    assert roles(filled) == [("both", "电子身份证"), ("extra", "没有涨幅的概念")]
+    assert filled["others"] == []
 
-
-def test_shenwan_level3_requires_the_2021_catalog():
-    rows = [
-        {"id": "sw3_240302", "name": "铜", "path": "A股/申万三级/铜"},
-        {"id": "sw3_240301", "name": "铝", "path": "A股/申万三级/铝"},
-        {"id": "sw3_240401", "name": "黄金", "path": "A股/申万三级/黄金"},
-        {"id": "sw3_240603", "name": "锂", "path": "A股/申万三级/锂"},
-        {"id": "sw3_240202", "name": "磁性材料", "path": "A股/申万三级/磁性材料"},
-        {"id": "sw3_770302", "name": "医美服务", "path": "A股/申万三级/医美服务"},
-    ]
-    for index in range(280):
-        rows.append({"id": f"sw3_110{index:03d}", "name": f"三级{index}", "path": f"A股/申万三级/三级{index}"})
-    picked = shenwan_level3_nodes(rows)
-    assert picked[0]["name"] == "铜"
-    assert len(picked) == 286
-    poisoned = rows + [{"id": "sw3_999999", "name": "玻璃行业", "path": "A股/申万三级/玻璃行业"}]
-    try:
-        shenwan_level3_nodes(poisoned)
-    except ValueError as exc:
-        assert "申万2021三级" in str(exc)
-    else:
-        raise AssertionError("混进新浪行业名时不能当成申万三级")
-    short = [row for row in rows if row["name"] != "医美服务"]
-    try:
-        shenwan_level3_nodes(short)
-    except ValueError as exc:
-        assert "申万2021三级" in str(exc)
-    else:
-        raise AssertionError("缺 2021 三级特征名时不能通过")
+    # 噪声标签降权，但当前正停在该概念板时保留。
+    assert is_noise_theme("同花顺漂亮100") is True
+    assert is_noise_theme("融资融券") is True
+    assert is_noise_theme("互联网金融") is False
+    eastmoney = primary_theme(
+        [
+            {"cid": "10", "name": "同花顺漂亮100"},
+            {"cid": "11", "name": "融资融券"},
+            {"cid": "12", "name": "互联网金融"},
+            {"cid": "13", "name": "AIGC概念"},
+        ],
+        [
+            {"id": "ths_10", "name": "同花顺漂亮100", "pct": 4.2},
+            {"id": "ths_11", "name": "融资融券", "pct": 3.1},
+            {"id": "ths_12", "name": "互联网金融", "pct": -0.5},
+            {"id": "ths_13", "name": "AIGC概念", "pct": 1.8},
+        ],
+    )
+    assert roles(eastmoney) == [("hot", "AIGC概念"), ("extra", "互联网金融")]
+    assert [item["name"] for item in eastmoney["others"]] == ["同花顺漂亮100", "融资融券"]
+    assert node_kind("sw3_850101") is None
 
 
 def test_board_ladder_keeps_only_member_limit_ups():

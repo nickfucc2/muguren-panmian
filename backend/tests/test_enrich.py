@@ -190,7 +190,6 @@ def test_concept_list_fills_amount_rank_and_does_not_mutate_member_cache(monkeyp
     monkeypatch.setattr(market, "_ths_concept_members", fake_members)
     monkeypatch.setattr(market, "_request", fake_request)
     monkeypatch.setattr(market, "get_pools", no_pools)
-    monkeypatch.setattr(market, "_attach_level3", lambda *args, **kwargs: asyncio.sleep(0))
 
     async def run():
         hub = Hub()
