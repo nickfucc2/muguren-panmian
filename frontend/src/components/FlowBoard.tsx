@@ -6,10 +6,19 @@ import type { Flow, FlowPlateRow } from "../types"
 export type FlowSideFilter = "all" | "in" | "out"
 export type FlowLimit = 10 | 15 | 20
 
-function yiText(value: number | null | undefined): string {
+function yiText(value: number | null | undefined, compact = false): string {
   if (value == null || Number.isNaN(value)) return "—"
   const sign = value > 0 ? "+" : ""
-  return `${sign}${value.toFixed(2)}亿`
+  const abs = Math.abs(value)
+  // Keep 4-digit billion totals compact (e.g. -4697亿 instead of -4696.71亿) when tight on space.
+  const digits = compact && abs >= 1000 ? 0 : abs >= 100 && compact ? 1 : 2
+  return `${sign}${value.toFixed(digits)}亿`
+}
+
+function pctCompact(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return "—"
+  const sign = value > 0 ? "+" : ""
+  return `${sign}${value.toFixed(1)}%`
 }
 
 function FlowSummaryStrip({ flow, expanded }: { flow: Flow; expanded: boolean }) {
@@ -18,27 +27,29 @@ function FlowSummaryStrip({ flow, expanded }: { flow: Flow; expanded: boolean })
   const outAbs = Math.max(0, Math.abs(summary.outflow_yi))
   const totalVol = inAbs + outAbs
   const inPct = totalVol > 0 ? Math.max(3, Math.min(97, (inAbs / totalVol) * 100)) : 50
-  const padX = expanded ? "px-4" : "px-2.5"
+  const padX = expanded ? "px-3.5" : "px-2"
 
   return (
     <div
-      className={`shrink-0 border-b border-line/70 bg-ink/35 ${padX} py-1.5`}
+      className={`shrink-0 border-b border-line/70 bg-ink/35 ${padX} py-1`}
       title={`共 ${summary.total} 个板块：净流入 ${summary.inflow_count} 家 (${yiText(summary.inflow_yi)})，净流出 ${summary.outflow_count} 家 (${yiText(summary.outflow_yi)})，全口径净额 ${yiText(summary.net_yi)}`}
     >
-      <div className="flex items-center justify-between gap-2 text-[11px] leading-4">
-        <span className="flex items-baseline gap-1.5">
-          <span className="text-up">净流入</span>
+      <div className="flex items-center justify-between gap-2 whitespace-nowrap text-[11px] leading-4">
+        <span className="flex items-baseline gap-1">
+          <span className="text-up">流入</span>
           <span className="num text-paper">{summary.inflow_count}家</span>
-          <span className="num text-up/90">{yiText(summary.inflow_yi)}</span>
+          <span className="num text-up/90">{yiText(summary.inflow_yi, !expanded)}</span>
         </span>
-        <span className="num hidden text-[10px] text-muted sm:inline">
-          共 {summary.total} 板块 · 净额{" "}
-          <span className={toneClass(summary.net_yi)}>{yiText(summary.net_yi)}</span>
-        </span>
-        <span className="flex items-baseline gap-1.5">
-          <span className="num text-down/90">{yiText(summary.outflow_yi)}</span>
+        {expanded && (
+          <span className="num text-[10px] text-muted">
+            共 {summary.total} 板块 · 全口径净额{" "}
+            <span className={toneClass(summary.net_yi)}>{yiText(summary.net_yi)}</span>
+          </span>
+        )}
+        <span className="flex items-baseline gap-1">
+          <span className="num text-down/90">{yiText(summary.outflow_yi, !expanded)}</span>
           <span className="num text-paper">{summary.outflow_count}家</span>
-          <span className="text-down">净流出</span>
+          <span className="text-down">流出</span>
         </span>
       </div>
       <div className="mt-1 flex h-1 w-full overflow-hidden rounded-full bg-panel-2">
@@ -75,19 +86,27 @@ function FlowColumn({
 }) {
   const sumYi = items.reduce((acc, item) => acc + item.net_yi, 0)
   const richCols = expanded || singleSide
-  // Strict fixed-track CSS Grid shared by sticky header and every row for 0px vertical alignment deviation.
+
+  // Tight, proportional fixed-track CSS Grid so sector names get generous space while numbers stay ruler-aligned.
+  // - Expanded modal (half width ~480-575px) & single-side sidebar (~400-540px):
+  //   Container query hides the narrow limit-up col only if the container itself is under 380px (phones).
+  // - Compact dual-column sidebar (each half ~195-270px):
+  //   Container query shows 涨幅 when the column is >= 215px, and hides 涨幅 below 215px so sector names never clip.
   const gridCols = richCols
-    ? "grid-cols-[1.35rem_minmax(0,1fr)_2.4rem_3.65rem_6.8rem_5.15rem] gap-x-2"
-    : "grid-cols-[1.15rem_minmax(0,1fr)_3.25rem_4.6rem] gap-x-1.5"
-  const padX = expanded ? "px-3.5" : "px-2"
+    ? expanded
+      ? "grid-cols-[1.1rem_minmax(0,1fr)_1.85rem_3.1rem_5.6rem_4.45rem] gap-x-1.5"
+      : "grid-cols-[1.05rem_minmax(0,1fr)_2.8rem_5.55rem_4.15rem] @[390px]:grid-cols-[1.05rem_minmax(0,1fr)_1.75rem_2.9rem_5.65rem_4.2rem] gap-x-1.5"
+    : "grid-cols-[0.95rem_minmax(0,1fr)_3.95rem] @[215px]:grid-cols-[0.95rem_minmax(0,1fr)_2.65rem_3.95rem] gap-x-1"
+
+  const padX = expanded ? "px-2.5" : "px-1.5"
   const rowPy = expanded ? "py-1.5" : "py-[5px]"
 
   return (
-    <div className="min-w-0">
+    <div className="@container min-w-0">
       <div
         className={`sticky top-0 z-10 grid ${gridCols} items-center border-b border-line/80 bg-panel ${padX} py-1 text-[11px]`}
       >
-        <div className="col-span-2 flex min-w-0 items-center gap-1.5">
+        <div className="col-span-2 flex min-w-0 items-center gap-1">
           <span
             className={`h-2.5 w-0.5 shrink-0 rounded-full ${tone === "in" ? "bg-up" : "bg-down"}`}
             aria-hidden="true"
@@ -96,30 +115,32 @@ function FlowColumn({
           <span className="num shrink-0 text-[10px] text-muted">{items.length}</span>
           {richCols && items.length > 0 && (
             <span
-              className={`num ml-0.5 truncate rounded px-1.5 py-px text-[10px] ${
+              className={`num ml-0.5 truncate rounded px-1 py-px text-[10px] ${
                 tone === "in" ? "bg-up/10 text-up/90" : "bg-down/10 text-down/90"
               }`}
               title={`前 ${items.length} 合计`}
             >
-              合 {yiText(sumYi)}
+              合{yiText(sumYi, !expanded)}
             </span>
           )}
         </div>
         {richCols ? (
           <>
-            <span className="text-right text-[10px] text-muted/85">涨停</span>
+            <span className={`${expanded ? "block" : "hidden @[390px]:block"} text-right text-[10px] text-muted/85`}>
+              涨停
+            </span>
             <span className="text-right text-[10px] text-muted/85">涨幅</span>
             <span className="text-right text-[10px] text-muted/85">领涨股</span>
-            <span className="text-right text-[10px] text-muted/85">主力净额</span>
+            <span className="text-right text-[10px] text-muted/85">净额</span>
           </>
         ) : (
           <>
-            <span className="text-right text-[10px] text-muted/85">涨幅</span>
+            <span className="hidden text-right text-[10px] text-muted/85 @[215px]:block">涨幅</span>
             <span
               className={`num text-right text-[10px] ${tone === "in" ? "text-up/85" : "text-down/85"}`}
               title={`当前列前 ${items.length} 合计`}
             >
-              {items.length > 0 ? yiText(sumYi) : "净额"}
+              {items.length > 0 ? yiText(sumYi, true) : "净额"}
             </span>
           </>
         )}
@@ -171,28 +192,36 @@ function FlowColumn({
                   <span className="num relative text-right text-[10px] text-muted/75">{idx + 1}</span>
                   <span className="relative truncate text-paper">{row.name}</span>
                   {richCols && (
-                    <span className={`num relative text-right text-[10px] ${row.limit_up ? "text-gold" : "text-muted/45"}`}>
+                    <span
+                      className={`num relative ${expanded ? "block" : "hidden @[390px]:block"} text-right text-[10px] ${
+                        row.limit_up ? "text-gold" : "text-muted/45"
+                      }`}
+                    >
                       {row.limit_up ? row.limit_up : "—"}
                     </span>
                   )}
-                  <span className={`num relative text-right text-[11px] ${toneClass(row.pct)}`}>
-                    {pct(row.pct)}
+                  <span
+                    className={`num relative ${richCols ? "block" : "hidden @[215px]:block"} text-right text-[10.5px] ${toneClass(
+                      row.pct,
+                    )}`}
+                  >
+                    {expanded ? pct(row.pct) : pctCompact(row.pct)}
                   </span>
                   {richCols && (
-                    <span className="relative flex min-w-0 items-baseline justify-end gap-1">
+                    <span className="relative flex min-w-0 items-baseline justify-end">
                       {row.leader ? (
                         <button
                           type="button"
-                          className="inline-flex max-w-full items-baseline gap-1 rounded px-1 py-px text-right hover:bg-ink/80"
+                          className="inline-flex max-w-full items-baseline gap-0.5 rounded px-0.5 py-px text-right hover:bg-ink/80"
                           onClick={(e) => {
                             e.stopPropagation()
                             if (row.leader) onOpenStock(row.leader.code, row.leader.name)
                           }}
                           title={`点击查看个股：${row.leader.name} (${row.leader.code}) ${pct(row.leader.pct)}`}
                         >
-                          <span className="truncate text-[11px] text-paper/90 hover:text-gold">{row.leader.name}</span>
-                          <span className={`num shrink-0 text-[10px] ${toneClass(row.leader.pct)}`}>
-                            {row.leader.pct != null ? `${row.leader.pct > 0 ? "+" : ""}${row.leader.pct.toFixed(1)}%` : ""}
+                          <span className="truncate text-[10.5px] text-paper/90 hover:text-gold">{row.leader.name}</span>
+                          <span className={`num shrink-0 text-[9.5px] ${toneClass(row.leader.pct)}`}>
+                            {pctCompact(row.leader.pct)}
                           </span>
                         </button>
                       ) : (
@@ -200,8 +229,8 @@ function FlowColumn({
                       )}
                     </span>
                   )}
-                  <span className={`num relative text-right font-medium ${toneClass(row.net_yi)}`}>
-                    {yiText(row.net_yi)}
+                  <span className={`num relative text-right text-[11px] font-medium ${toneClass(row.net_yi)}`}>
+                    {yiText(row.net_yi, !expanded)}
                   </span>
                 </div>
               </li>
@@ -275,7 +304,7 @@ export function FlowBoard({
         >
           {(sideFilter === "all" || sideFilter === "in") && (
             <FlowColumn
-              title="主力净流入"
+              title="净流入"
               tone="in"
               items={inflow}
               maxAbs={maxInAbs}
@@ -288,7 +317,7 @@ export function FlowBoard({
           )}
           {(sideFilter === "all" || sideFilter === "out") && (
             <FlowColumn
-              title="主力净流出"
+              title="净流出"
               tone="out"
               items={outflow}
               maxAbs={maxOutAbs}
@@ -303,32 +332,32 @@ export function FlowBoard({
 
         {/* Compact leader & breadth quick-strip at bottom of sidebar */}
         {showFooter && activeRow && (
-          <div className="flex shrink-0 items-center gap-2 border-t border-line/80 bg-ink/55 px-2.5 py-1 text-[11px]">
-            <span className="max-w-[7rem] truncate font-medium text-paper">{activeRow.name}</span>
+          <div className="flex shrink-0 items-center gap-1.5 border-t border-line/80 bg-ink/55 px-2 py-1 text-[11px]">
+            <span className="min-w-0 truncate font-medium text-paper">{activeRow.name}</span>
+            <span className={`num shrink-0 text-[10.5px] ${toneClass(activeRow.pct)}`}>{pct(activeRow.pct)}</span>
             {activeRow.up != null && activeRow.down != null && (
-              <span className="num shrink-0 text-[10px] text-muted">
-                <span className="text-up">{activeRow.up}涨</span> /{" "}
-                <span className="text-down">{activeRow.down}跌</span>
+              <span className="num hidden shrink-0 text-[10px] text-muted sm:inline">
+                <span className="text-up">{activeRow.up}</span>/<span className="text-down">{activeRow.down}</span>
               </span>
             )}
             {activeRow.limit_up ? (
               <span className="num shrink-0 rounded bg-gold/15 px-1 py-px text-[10px] text-gold">
-                {activeRow.limit_up}涨停
+                {activeRow.limit_up}停
               </span>
             ) : null}
             {activeRow.leader && (
               <button
                 type="button"
-                className="ml-auto flex min-w-0 items-baseline gap-1 rounded bg-panel-2 px-1.5 py-0.5 text-[11px] hover:ring-1 hover:ring-gold/50"
+                className="ml-auto flex max-w-[11rem] shrink-0 items-baseline gap-1 rounded bg-panel-2 px-1.5 py-0.5 text-[11px] hover:ring-1 hover:ring-gold/50"
                 onClick={() => {
                   if (activeRow.leader) onOpenStock(activeRow.leader.code, activeRow.leader.name)
                 }}
                 title={`点击查看领涨股 ${activeRow.leader.name} (${activeRow.leader.code})`}
               >
-                <span className="shrink-0 text-[10px] text-muted">领涨</span>
+                <span className="shrink-0 text-[10px] text-muted">领</span>
                 <span className="truncate text-paper">{activeRow.leader.name}</span>
-                <span className={`num shrink-0 ${toneClass(activeRow.leader.pct)}`}>
-                  {pct(activeRow.leader.pct)}
+                <span className={`num shrink-0 text-[10.5px] ${toneClass(activeRow.leader.pct)}`}>
+                  {pctCompact(activeRow.leader.pct)}
                 </span>
               </button>
             )}
