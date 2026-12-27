@@ -279,86 +279,111 @@ export function StockTable({
     node: mode === "market" ? marketNode : mode === "board" ? list?.node || undefined : undefined,
     codes: mode === "watch" ? stars.join(",") : undefined,
   }
+  const noteTooltip = [
+    list?.slice_note || "",
+    list?.industry_note ? `板块比较：${list.industry_note}` : "",
+  ].filter(Boolean).join(" ")
+
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
       {loading && (
-        <div className="shrink-0 border-b border-line bg-ink/40 px-2 py-1 text-[11px] text-muted">
+        <div className="shrink-0 border-b border-line bg-ink/40 px-2 py-0.5 text-[11px] text-muted">
           {list ? "正在刷新成分…" : "个股加载中…"}
         </div>
       )}
-      <header className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-2 py-1">
-        <div className="flex rounded-md bg-ink p-0.5 text-[12px]">
-          {([
-            ["board", "板块成分"],
-            ["market", "全市场"],
-            ["watch", `自选 ${stars.length}`],
-            ["strategy", `策略选股 ${strategyCount}`],
-          ] as const).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              className={`rounded px-2 py-1.5 sm:py-0.5 ${mode === id ? "bg-panel-2 text-paper" : "text-muted"}`}
-              onClick={() => onMode(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-center gap-2 text-[13px]">
-          <span>
-            {mode === "watch" ? "自选" : mode === "strategy" ? "策略选股" : boardName || "个股"}
+      <header className="flex shrink-0 flex-col gap-1 border-b border-line px-2 py-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex rounded-md bg-ink p-0.5 text-[12px]">
+            {([
+              ["board", "板块成分"],
+              ["market", "全市场"],
+              ["watch", `自选 ${stars.length}`],
+              ["strategy", `策略选股 ${strategyCount}`],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`rounded px-2 py-0.5 ${mode === id ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
+                onClick={() => onMode(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[13px]">
+            <span className="font-medium text-paper">
+              {mode === "watch" ? "自选" : mode === "strategy" ? "策略选股" : boardName || "个股"}
+            </span>
             {summary && (
-              <span className="ml-2 text-[12px] text-muted">
-                {rows.length !== summary.count ? `筛选 ${rows.length} / 共 ${summary.count} 只` : `共 ${summary.count} 只`}
-                {` · 涨 ${summary.up} / 跌 ${summary.down} / 平 ${summary.flat}`}
+              <span className="num text-[11.5px] text-muted">
+                {rows.length !== summary.count ? `筛 ${rows.length}/${summary.count}` : `共 ${summary.count} 只`}
+                {" · "}
+                <span className="text-up">涨{summary.up}</span>
+                {" / "}
+                <span className="text-down">跌{summary.down}</span>
+                {" / 平"}
+                {summary.flat}
               </span>
             )}
-          </span>
-        </div>
-        <div className="ml-auto flex flex-wrap items-center gap-1.5 text-[12px]">
-          {MARKETS.map((item) => {
-            const active = mode === "market" ? marketNode === item.node : localMarket === item.id
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className={`rounded-md px-2 py-1 ${active ? "bg-panel-2 text-paper" : "text-muted"}`}
-                onClick={() => {
-                  if (mode === "market") onMarket(item.node)
-                  else setLocalMarket(item.id)
-                }}
+            {noteTooltip && (
+              <span
+                className="inline-flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-line/80 text-[10px] text-muted hover:border-gold/60 hover:text-paper"
+                title={noteTooltip}
+                aria-label="数据口径说明"
               >
-                {item.label}
-              </button>
-            )
-          })}
-          <label className="ml-1 text-muted">
+                ?
+              </span>
+            )}
+          </div>
+          <div className="ml-auto flex items-center gap-1 text-[11.5px]">
+            <button
+              type="button"
+              className={`rounded px-2 py-0.5 ${moreCols ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
+              onClick={() => setMoreCols((value) => !value)}
+            >
+              {moreCols ? "收起列" : "更多列"}
+            </button>
+            <button type="button" className="rounded px-2 py-0.5 text-gold hover:bg-panel-2" onClick={onExplain}>适配度说明</button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
+          <div className="flex items-center gap-0.5 rounded bg-ink/80 p-0.5">
+            {MARKETS.map((item) => {
+              const active = mode === "market" ? marketNode === item.node : localMarket === item.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`rounded px-1.5 py-px ${active ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
+                  onClick={() => {
+                    if (mode === "market") onMarket(item.node)
+                    else setLocalMarket(item.id)
+                  }}
+                >
+                  {item.label}
+                </button>
+              )
+            })}
+          </div>
+          <label className="text-muted">
             涨幅≥
-            <input value={minPct} onChange={(event) => setMinPct(event.target.value)} className="num ml-1 w-14 rounded border border-line bg-ink px-1 py-0.5" />
+            <input value={minPct} onChange={(event) => setMinPct(event.target.value)} className="num ml-1 w-12 rounded border border-line bg-ink px-1 py-px text-paper" />
           </label>
           <label className="text-muted">
             换手≥
-            <input value={minTurn} onChange={(event) => setMinTurn(event.target.value)} className="num ml-1 w-14 rounded border border-line bg-ink px-1 py-0.5" />
+            <input value={minTurn} onChange={(event) => setMinTurn(event.target.value)} className="num ml-1 w-12 rounded border border-line bg-ink px-1 py-px text-paper" />
           </label>
-          <label className="text-muted">
-            <input type="checkbox" className="mr-1" checked={hideSt} onChange={(event) => setHideSt(event.target.checked)} />
+          <label className="cursor-pointer text-muted hover:text-paper">
+            <input type="checkbox" className="mr-1 align-middle" checked={hideSt} onChange={(event) => setHideSt(event.target.checked)} />
             隐藏 ST
           </label>
-          <button
-            type="button"
-            className={`rounded-md px-2 py-1 ${moreCols ? "bg-panel-2 text-paper" : "text-muted"}`}
-            onClick={() => setMoreCols((value) => !value)}
-          >
-            {moreCols ? "收起列" : "更多列"}
-          </button>
-          <button type="button" className="rounded-md px-2 py-1 text-gold" onClick={onExplain}>适配度说明</button>
         </div>
       </header>
-      <p className="shrink-0 px-2 py-0.5 text-[11px] leading-4 text-muted">
-        {list?.slice_note || (loading ? "个股加载中" : "")}
-        {list?.industry_note ? ` 板块比较：${list.industry_note}。` : ""}
-        {error ? ` ${error}` : ""}
-      </p>
+      {error && (
+        <p className="shrink-0 border-b border-line/60 px-2 py-0.5 text-[11px] leading-4 text-up">
+          {error}
+        </p>
+      )}
       <div
         ref={scrollerRef}
         className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto"

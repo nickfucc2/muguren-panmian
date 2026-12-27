@@ -31,10 +31,10 @@ function Cell({
 }) {
   return (
     <div className="flex shrink-0 items-center" title={title || undefined}>
-      {divider && <Divider className="mr-3" />}
+      {divider && <Divider className="mr-2" />}
       <div className="shrink-0 leading-none" aria-label={aria}>
         <div className="whitespace-nowrap text-[10px] text-muted">{label}</div>
-        <div className="num mt-0.5 whitespace-nowrap text-[15px] font-medium">{children}</div>
+        <div className="num mt-0.5 whitespace-nowrap text-[13.5px] font-medium">{children}</div>
       </div>
     </div>
   )
@@ -89,11 +89,11 @@ export function IndexStrip({
     <section className="mt-1">
       {error && <p className="mb-1 rounded-md border border-up/40 bg-up/10 px-2 py-1 text-[12px] text-up">{error}</p>}
       <div
-        className="flex w-full min-w-0 flex-wrap items-center justify-start gap-x-5 gap-y-2.5 rounded-md border border-line bg-panel px-3 py-1.5 sm:gap-x-6 2xl:justify-between 2xl:gap-x-5"
+        className="flex w-full min-w-0 flex-wrap items-center justify-start gap-x-2.5 gap-y-1.5 rounded-md border border-line bg-panel px-2.5 py-1 xl:flex-nowrap xl:justify-between xl:gap-x-2"
         title={breadth?.note || ""}
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2.5 sm:gap-x-5">
-          <Cell label="涨/跌/平/上涨比例" aria="涨跌平与上涨比例">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 xl:flex-nowrap">
+          <Cell label="涨/跌/平/上涨" aria="涨跌平与上涨比例">
             <span className="text-up">{upCount == null ? "—" : num(upCount, 0)}</span>
             <span className="text-muted">/</span>
             <span className="text-down">{downCount == null ? "—" : num(downCount, 0)}</span>
@@ -115,11 +115,11 @@ export function IndexStrip({
           {breadthError && <span className="shrink-0 text-[11px] text-up">{breadthError}</span>}
         </div>
 
-        <Cell label="两市成交额/较昨同期" aria="两市成交额较昨同期" title={turnoverTitle} divider>
+        <Cell label="两市成交额/较昨" aria="两市成交额较昨同期" title={turnoverTitle} divider>
           {turnoverReady ? (
             <>
               <span className="text-paper">{turnoverAmountText(turnover?.amount)}</span>
-              <span className="text-muted"> / </span>
+              <span className="text-muted">/</span>
               <span className={turnoverTone}>{turnoverChangeText(turnover?.change)}</span>
             </>
           ) : (
@@ -127,22 +127,22 @@ export function IndexStrip({
           )}
         </Cell>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-x-3.5 gap-y-2.5 sm:gap-x-4 xl:gap-x-5">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 xl:flex-nowrap xl:gap-x-2.5">
           {cards.map((item) => {
             const up = (item.pct ?? 0) >= 0
             return (
-              <div key={item.symbol} className="flex shrink-0 items-center gap-1.5">
-                <Divider className="mr-2" />
+              <div key={item.symbol} className="flex shrink-0 items-center gap-1">
+                <Divider className="mr-1.5" />
                 <div className="leading-none">
                   <div className="whitespace-nowrap text-[10px] text-muted">{item.name}</div>
-                  <div className="mt-0.5 flex items-baseline gap-1.5 whitespace-nowrap">
-                    <span className={`num text-[13px] font-medium ${toneClass(item.pct)}`}>
+                  <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
+                    <span className={`num text-[12.5px] font-medium ${toneClass(item.pct)}`}>
                       {item.price == null ? "—" : item.price.toFixed(2)}
                     </span>
-                    <span className={`num text-[11px] ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
+                    <span className={`num text-[10.5px] ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
                   </div>
                 </div>
-                <div className="hidden w-10 shrink-0 lg:block">
+                <div className="hidden w-7 shrink-0 2xl:block 2xl:w-9">
                   <Sparkline
                     points={item.spark || []}
                     up={up && (item.pct ?? 0) !== 0 ? (item.pct ?? 0) > 0 : up}
@@ -154,15 +154,15 @@ export function IndexStrip({
           })}
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2.5 sm:gap-x-5 xl:gap-x-6">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 xl:flex-nowrap xl:gap-x-2.5">
           {globalError && globals.length === 0 && <span className="shrink-0 text-[11px] text-muted">{globalError}</span>}
           {!globalError && globals.length === 0 && <span className="shrink-0 text-[11px] text-muted">外围加载中</span>}
           {globals.map((item) => (
             <div key={item.symbol} className="flex shrink-0 items-center">
-              <Divider className="mr-3" />
+              <Divider className="mr-1.5" />
               <div className="leading-none" aria-label={`${item.name} ${pct(item.pct)}`}>
                 <div className="whitespace-nowrap text-[10px] text-muted">{item.name}</div>
-                <div className={`num mt-0.5 whitespace-nowrap text-[13px] font-medium ${toneClass(item.pct)}`}>
+                <div className={`num mt-0.5 whitespace-nowrap text-[12.5px] font-medium ${toneClass(item.pct)}`}>
                   {pct(item.pct)}
                 </div>
               </div>

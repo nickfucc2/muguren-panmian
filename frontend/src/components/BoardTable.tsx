@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { Board } from "../types"
 import { num, pct, toneClass } from "../format"
 
@@ -74,6 +74,7 @@ export function BoardTable({
   onDrill: (board: Board) => void
   onBack: () => void
 }) {
+  const [colMode, setColMode] = useState<"day" | "pulse">("day")
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const locatedSeq = useRef(0)
   useEffect(() => {
@@ -91,24 +92,48 @@ export function BoardTable({
     scroller.scrollTo({ top: scroller.scrollTop + delta, behavior: "smooth" })
   }, [locateId, locateSeq, items, drillParent])
   const highlightId = selectedId ?? (drillParent ? null : locateId)
+  const showPulse = !drillParent && colMode === "pulse"
+  const hasSpeed = kind === "industry" && items.some((item) => item.speed != null)
+  const colSpan = showPulse ? 7 : kind === "industry" ? (hasSpeed ? 11 : 10) : 9
+
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-line px-2 py-1">
-        <div className="flex rounded-md bg-ink p-0.5 text-[13px]">
-          {(["industry", "concept"] as const).map((item) => (
-            <button
-              key={item}
-              type="button"
-              className={`rounded-md px-3 py-1 ${kind === item ? "bg-panel-2 text-paper" : "text-muted"}`}
-              onClick={() => onKind(item)}
-            >
-              {item === "industry" ? "申万一级" : "概念"}
-            </button>
-          ))}
+        <div className="flex items-center gap-1.5">
+          <div className="flex rounded-md bg-ink p-0.5 text-[12px]">
+            {(["industry", "concept"] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                className={`rounded px-2.5 py-0.5 ${kind === item ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
+                onClick={() => onKind(item)}
+              >
+                {item === "industry" ? "申万一级" : "概念"}
+              </button>
+            ))}
+          </div>
+          {!drillParent && (
+            <div className="flex rounded bg-ink/80 p-0.5 text-[11px]">
+              {([
+                ["day", "当日"],
+                ["pulse", "5日强度"],
+              ] as const).map(([modeId, label]) => (
+                <button
+                  key={modeId}
+                  type="button"
+                  className={`rounded px-2 py-0.5 ${colMode === modeId ? "bg-panel-2 text-gold" : "text-muted hover:text-paper"}`}
+                  onClick={() => setColMode(modeId)}
+                  title={modeId === "pulse" ? "查看 5日持续性 / 5日涨幅排名 / 5日额比" : "查看当日涨跌家数、涨停与领涨股"}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
           {drillParent && (
-            <button type="button" className="rounded-md bg-ink px-2 py-1 text-paper" onClick={onBack}>
+            <button type="button" className="rounded-md bg-ink px-2 py-0.5 text-paper hover:text-gold" onClick={onBack}>
               返回一级
             </button>
           )}
@@ -128,23 +153,33 @@ export function BoardTable({
       {error && <p className="px-3 py-4 text-sm text-up">{error}</p>}
       {!error && (
         <div ref={scrollerRef} className="scroll min-h-0 w-full max-w-full flex-1 overflow-auto">
-          <table className="dense w-max min-w-full border-collapse text-left text-[12px]">
-            <thead className="sticky top-0 bg-panel text-[11px] text-muted">
+          <table className="dense w-full border-collapse text-left text-[12px]">
+            <thead className="sticky top-0 z-10 bg-panel text-[11px] text-muted">
               <tr>
                 <th className="font-normal">名称</th>
-                {["涨", "跌", "平"].map((label) => (
-                  <th key={label} className="compact-count font-normal">{label}</th>
-                ))}
-                <th className="font-normal">均涨幅</th>
-                {kind === "industry" && <th className="font-normal">较开盘</th>}
-                {kind === "industry" && <th className="font-normal">涨速</th>}
-                {["涨停", "炸板", "跌停"].map((label) => (
-                  <th key={label} className="compact-count font-normal">{label}</th>
-                ))}
-                <th className="font-normal">领涨</th>
-                <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : PERSIST_TITLE}>5日持续性</th>
-                <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : RET_TITLE}>5日涨幅排名</th>
-                <th className="pulse-col font-normal" title={drillParent ? LEVEL2_PULSE_TITLE : AMT_TITLE}>5日额比</th>
+                {showPulse ? (
+                  <>
+                    <th className="text-right font-normal">均涨幅</th>
+                    <th className="compact-count font-normal">涨停</th>
+                    <th className="pulse-col font-normal" title={PERSIST_TITLE}>5日持续性</th>
+                    <th className="pulse-col font-normal" title={RET_TITLE}>5日涨幅排名</th>
+                    <th className="pulse-col font-normal" title={AMT_TITLE}>5日额比</th>
+                    <th className="font-normal">领涨</th>
+                  </>
+                ) : (
+                  <>
+                    {["涨", "跌", "平"].map((label) => (
+                      <th key={label} className="compact-count font-normal">{label}</th>
+                    ))}
+                    <th className="text-right font-normal">均涨幅</th>
+                    {kind === "industry" && <th className="text-right font-normal">较开盘</th>}
+                    {hasSpeed && <th className="text-right font-normal">涨速</th>}
+                    {["涨停", "炸板", "跌停"].map((label) => (
+                      <th key={label} className="compact-count font-normal">{label}</th>
+                    ))}
+                    <th className="font-normal">领涨</th>
+                  </>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -155,13 +190,13 @@ export function BoardTable({
                   className={`cursor-pointer border-t border-line/70 hover:bg-panel-2 ${highlightId === item.id ? "bg-panel-2 shadow-[inset_3px_0_0_#c73e3a]" : ""}`}
                   onClick={() => onSelect(item)}
                 >
-                  <td>
-                    <div className="flex items-center gap-2">
+                  <td className="whitespace-nowrap">
+                    <div className="flex items-center gap-1.5">
                       <span>{item.name}</span>
                       {kind === "industry" && !drillParent && (
                         <button
                           type="button"
-                          className="rounded bg-ink px-1.5 py-0.5 text-[11px] text-gold"
+                          className="rounded bg-ink px-1 py-px text-[10px] text-gold hover:bg-line/40"
                           onClick={(event) => {
                             event.stopPropagation()
                             onDrill(item)
@@ -171,29 +206,42 @@ export function BoardTable({
                         </button>
                       )}
                     </div>
-                    <div className="text-[11px] text-muted">{item.count == null ? "" : `${item.count} 家`}</div>
+                    <div className="text-[10.5px] text-muted">{item.count == null ? "" : `${item.count} 家`}</div>
                   </td>
-                  <td className="compact-count num text-up">{cell(item.up)}</td>
-                  <td className="compact-count num text-down">{cell(item.down)}</td>
-                  <td className="compact-count num text-muted">{cell(item.flat)}</td>
-                  <td className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</td>
-                  {kind === "industry" && <td className={`num ${toneClass(item.vs_open)}`}>{pct(item.vs_open)}</td>}
-                  {kind === "industry" && <td className={`num ${toneClass(item.speed)}`}>{pct(item.speed)}</td>}
-                  <td className="compact-count num">{cell(item.limit_up)}</td>
-                  <td className="compact-count num">{cell(item.broken)}</td>
-                  <td className="compact-count num">{cell(item.limit_down)}</td>
-                  <td>
-                    <span>{item.leader_name || "—"}</span>
-                    <span className={`num ml-1 ${toneClass(item.leader_pct)}`}>{item.leader_pct == null ? "" : pct(item.leader_pct)}</span>
-                  </td>
-                  <td className="pulse-col num" title={persistTitle(item, Boolean(drillParent))}>{item.persist_5 == null ? "—" : item.persist_5}</td>
-                  <td className="pulse-col num" title={retTitle(item, Boolean(drillParent))}>{item.ret_5_rank == null ? "—" : item.ret_5_rank}</td>
-                  <td className={`pulse-col num ${toneClass(item.amt_ratio == null ? null : item.amt_ratio - 1)}`} title={amtTitle(item, Boolean(drillParent))}>{ratioText(item.amt_ratio)}</td>
+                  {showPulse ? (
+                    <>
+                      <td className={`num whitespace-nowrap text-right ${toneClass(item.pct)}`}>{pct(item.pct)}</td>
+                      <td className="compact-count num text-gold">{cell(item.limit_up)}</td>
+                      <td className="pulse-col num" title={persistTitle(item, false)}>{item.persist_5 == null ? "—" : item.persist_5}</td>
+                      <td className="pulse-col num" title={retTitle(item, false)}>{item.ret_5_rank == null ? "—" : item.ret_5_rank}</td>
+                      <td className={`pulse-col num ${toneClass(item.amt_ratio == null ? null : item.amt_ratio - 1)}`} title={amtTitle(item, false)}>{ratioText(item.amt_ratio)}</td>
+                      <td className="whitespace-nowrap">
+                        <span>{item.leader_name || "—"}</span>
+                        <span className={`num ml-1 text-[11px] ${toneClass(item.leader_pct)}`}>{item.leader_pct == null ? "" : pct(item.leader_pct)}</span>
+                      </td>
+                    </>
+                  ) : (
+                    <>
+                      <td className="compact-count num text-up">{cell(item.up)}</td>
+                      <td className="compact-count num text-down">{cell(item.down)}</td>
+                      <td className="compact-count num text-muted">{cell(item.flat)}</td>
+                      <td className={`num whitespace-nowrap text-right ${toneClass(item.pct)}`}>{pct(item.pct)}</td>
+                      {kind === "industry" && <td className={`num whitespace-nowrap text-right ${toneClass(item.vs_open)}`}>{pct(item.vs_open)}</td>}
+                      {hasSpeed && <td className={`num whitespace-nowrap text-right ${toneClass(item.speed)}`}>{pct(item.speed)}</td>}
+                      <td className="compact-count num">{cell(item.limit_up)}</td>
+                      <td className="compact-count num">{cell(item.broken)}</td>
+                      <td className="compact-count num">{cell(item.limit_down)}</td>
+                      <td className="whitespace-nowrap">
+                        <span>{item.leader_name || "—"}</span>
+                        <span className={`num ml-1 text-[11px] ${toneClass(item.leader_pct)}`}>{item.leader_pct == null ? "" : pct(item.leader_pct)}</span>
+                      </td>
+                    </>
+                  )}
                 </tr>
               ))}
               {items.length === 0 && (
                 <tr>
-                  <td colSpan={kind === "industry" ? 14 : 12} className="px-3 py-6 text-muted">
+                  <td colSpan={colSpan} className="px-3 py-6 text-muted">
                     {loading ? (kind === "concept" ? "概念加载中" : drillParent ? "申万二级加载中" : "申万一级加载中") : "板块列表还是空的"}
                   </td>
                 </tr>

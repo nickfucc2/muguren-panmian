@@ -556,7 +556,7 @@ export default function App() {
           setSelection({ id: hit.id, name: hit.name, kind: hit.kind, pinned: true })
         }}
       />
-      <main className="min-w-0 w-full px-2 pb-4">
+      <main className="min-w-0 w-full px-2 pb-1.5">
         <IndexStrip
           items={indices?.items || []}
           error={errors.indices}
@@ -568,10 +568,10 @@ export default function App() {
         />
         <RhythmBar session={session} />
         <div
-          className={`mt-1 grid min-w-0 grid-cols-1 gap-1.5 xl:h-[calc(100vh-8.25rem)] ${
+          className={`mt-1 grid min-w-0 grid-cols-1 gap-1.5 xl:h-[calc(100vh-9.15rem)] ${
             hotWide
-              ? "xl:grid-cols-[minmax(560px,1.15fr)_minmax(0,1fr)] xl:[grid-template-rows:minmax(0,0.9fr)_minmax(0,1.25fr)]"
-              : "xl:grid-cols-[minmax(400px,0.82fr)_minmax(0,1.28fr)] xl:[grid-template-rows:minmax(0,1.35fr)_minmax(0,1fr)]"
+              ? "xl:grid-cols-[minmax(560px,1.15fr)_minmax(0,1fr)] xl:[grid-template-rows:minmax(0,0.85fr)_minmax(0,1.25fr)]"
+              : "xl:grid-cols-[minmax(400px,0.82fr)_minmax(0,1.28fr)] xl:[grid-template-rows:minmax(0,0.92fr)_minmax(0,1.08fr)]"
           }`}
         >
           <div className="order-1 flex h-[38svh] min-h-[240px] min-w-0 flex-col xl:col-start-1 xl:row-start-1 xl:h-full xl:min-h-0">
