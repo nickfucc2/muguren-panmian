@@ -305,8 +305,8 @@ export function SidePanel({
   const [unusualError, setUnusualError] = useState("")
   const [unusualScope, setUnusualScope] = useState<"market" | "board">("market")
   const [flowError, setFlowError] = useState("")
-  const [flowKind, setFlowKind] = useState<"industry" | "concept">("industry")
-  const [flowSide, setFlowSide] = useState<FlowSideFilter>("all")
+  const [flowKind, setFlowKind] = useState<"industry" | "concept">("concept")
+  const [flowSide, setFlowSide] = useState<FlowSideFilter>("in")
   const [flowLimit, setFlowLimit] = useState<FlowLimit>(15)
   const [flowExpanded, setFlowExpanded] = useState(false)
 
@@ -667,8 +667,8 @@ export function SidePanel({
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line/60 px-2 py-1 text-[12px]">
               {([
-                ["industry", "行业"],
                 ["concept", "概念"],
+                ["industry", "行业"],
               ] as const).map(([id, label]) => (
                 <button
                   key={id}
@@ -681,9 +681,9 @@ export function SidePanel({
               ))}
               <span className="mx-0.5 h-3 w-px bg-line" aria-hidden="true" />
               {([
-                ["all", "双栏"],
                 ["in", "流入"],
                 ["out", "流出"],
+                ["all", "双栏"],
               ] as const).map(([id, label]) => (
                 <button
                   key={id}

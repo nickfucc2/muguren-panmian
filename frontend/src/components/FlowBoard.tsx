@@ -436,9 +436,9 @@ export function FlowBoard({
                   {onSideFilter && (
                     <div className="flex items-center gap-1 rounded bg-ink/70 p-0.5 ring-1 ring-line/50">
                       {([
-                        ["all", "双栏对比"],
                         ["in", "只看流入"],
                         ["out", "只看流出"],
+                        ["all", "双栏对比"],
                       ] as const).map(([id, label]) => (
                         <button
                           key={id}
