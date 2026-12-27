@@ -15,7 +15,7 @@ def test_health_and_score_spec():
         assert spec.status_code == 200
         payload = spec.json()
         assert payload["ok"] is True
-        assert payload["data"]["version"] == "sy-adapt-1"
+        assert payload["data"]["version"] == "sy-adapt-2"
         text = "".join(section["body"] for section in payload["data"]["sections"])
         assert "不拿个股绝对涨幅充数" in text
         assert "20 日" in text

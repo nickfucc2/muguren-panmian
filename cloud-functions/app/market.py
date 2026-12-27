@@ -2918,6 +2918,7 @@ def _score_rows(
         is_leader = (row["code"] == row_leader) if row_leader else None
         row["adapt"] = compute_adapt(AdaptInput(
             name=row.get("name"),
+            code=row.get("code"),
             pct=row.get("pct"),
             industry_pct=row_pct,
             speed=speed,
@@ -2926,6 +2927,10 @@ def _score_rows(
             volume_ratio=row.get("volume_ratio"),
             amount=row.get("amount"),
             amplitude=row.get("amplitude"),
+            high=row.get("high"),
+            low=row.get("low"),
+            price=row.get("price"),
+            prev_close=row.get("prev_close"),
             consecutive_boards=consecutive,
             is_leader=is_leader,
             seal_amount=seal if at_limit else None,
@@ -3734,7 +3739,7 @@ async def get_board_ladder(hub: Hub, node: str) -> tuple[dict, bool]:
 
 
 STRATEGY_MIN_BOARD_ZT = 3
-STRATEGY_SCORE_MIN = 80.0
+STRATEGY_SCORE_MIN = 75.0
 STRATEGY_PCT_LO = 3.0
 STRATEGY_PCT_HI = 8.0
 
@@ -3748,7 +3753,7 @@ def _board_strategy_ok(zt_rows: list[dict]) -> tuple[bool, int, list[str]]:
 
 
 async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
-    """进军 + 申万一级涨停多且有梯队 + 适配度≥80 + 涨幅 3%~8%。"""
+    """进军 + 申万一级涨停多且有梯队 + 适配度≥75 + 涨幅 3%~8%。"""
     info = session_info()
 
     async def factory():
@@ -3785,7 +3790,7 @@ async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
         except UpstreamError:
             empty["slice_note"] = (
                 "全A节奏暂时拿不到，策略选股暂停。"
-                "条件：进军 + 申万一级涨停≥3且有梯队 + 适配度≥80 + 涨幅3%~8%。"
+                f"条件：进军 + 申万一级涨停≥{STRATEGY_MIN_BOARD_ZT}且有梯队 + 适配度≥{STRATEGY_SCORE_MIN:g} + 涨幅{STRATEGY_PCT_LO:g}%~{STRATEGY_PCT_HI:g}%。"
             )
             empty["strategy"]["reason"] = "节奏不可用"
             return empty
@@ -3796,7 +3801,7 @@ async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
         if march != "进军":
             empty["slice_note"] = (
                 f"当前全A节奏是「{march or '未知'}」，策略只在进军时选股。"
-                "条件：进军 + 申万一级涨停≥3且有梯队 + 适配度≥80 + 涨幅3%~8%。"
+                f"条件：进军 + 申万一级涨停≥{STRATEGY_MIN_BOARD_ZT}且有梯队 + 适配度≥{STRATEGY_SCORE_MIN:g} + 涨幅{STRATEGY_PCT_LO:g}%~{STRATEGY_PCT_HI:g}%。"
             )
             empty["strategy"]["reason"] = "非进军"
             return empty
@@ -3847,7 +3852,7 @@ async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
         if not qualified:
             empty["slice_note"] = (
                 "今天是进军，但没有申万一级同时满足「涨停≥3且有梯队」。"
-                "条件：进军 + 申万一级涨停≥3且有梯队 + 适配度≥80 + 涨幅3%~8%。"
+                f"条件：进军 + 申万一级涨停≥{STRATEGY_MIN_BOARD_ZT}且有梯队 + 适配度≥{STRATEGY_SCORE_MIN:g} + 涨幅{STRATEGY_PCT_LO:g}%~{STRATEGY_PCT_HI:g}%。"
             )
             empty["strategy"]["reason"] = "无合格板块"
             empty["strategy"]["active"] = True
