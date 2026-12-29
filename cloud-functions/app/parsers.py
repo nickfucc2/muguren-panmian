@@ -1645,7 +1645,7 @@ def limit_review_tables(zt_rows: list[dict], ladder: list[dict]) -> dict:
         for name, stocks in grouped.items():
             ordered = sorted(
                 stocks,
-                key=lambda item: (-(item.get("boards") or 0), item.get("first_time") or "99:99"),
+                key=lambda item: (item.get("first_time") or "99:99", -(item.get("boards") or 0)),
             )
             entry = {
                 "name": name,

@@ -234,7 +234,9 @@ function ReviewBlock({
         name: entry.name,
         board_id: entry.boardId,
         count: entry.stocks.length,
-        stocks: [...entry.stocks].sort((a, b) => (b.boards || 0) - (a.boards || 0)),
+        stocks: [...entry.stocks].sort(
+          (a, b) => (a.first_time || "99:99").localeCompare(b.first_time || "99:99") || (b.boards || 0) - (a.boards || 0),
+        ),
       }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, "zh"))
   }, [zt])
@@ -475,7 +477,7 @@ export function SidePanel({
       .map((entry) => ({
         ...entry,
         rows: [...entry.rows].sort(
-          (a, b) => (b.boards || 0) - (a.boards || 0) || (a.first_time || "99:99").localeCompare(b.first_time || "99:99"),
+          (a, b) => (a.first_time || "99:99").localeCompare(b.first_time || "99:99") || (b.boards || 0) - (a.boards || 0),
         ),
       }))
       .sort((a, b) => {

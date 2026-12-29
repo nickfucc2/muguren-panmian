@@ -660,6 +660,7 @@ def test_limit_review_tables_group_height_industry_and_time():
     review = limit_review_tables(zt, ladder)
     assert [row["label"] for row in review["by_height"]] == ["2板", "首板"]
     assert review["by_industry"][0]["name"] == "半导体" and review["by_industry"][0]["count"] == 2
+    assert [row["code"] for row in review["by_industry"][0]["stocks"]] == ["2", "1"]
     assert [row["code"] for row in review["by_time"]] == ["2", "1", "3"]
 
 
