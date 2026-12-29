@@ -4591,7 +4591,7 @@ async def _hot_guba(hub: Hub, limit: int = HOT_LIMIT) -> dict:
             "code": code,
             "name": "",
             "heat": soar,
-            "hint": f"飙升值 {int(soar)}" if soar is not None else "股吧热度飙升",
+            "hint": None,
         })
     if not items:
         raise UpstreamError("股吧热股", "股吧飙升榜没有有效代码")

@@ -66,25 +66,27 @@ function HotRankRow({
   const nameClass = item ? "text-paper" : placeholder === "none" ? "text-muted" : "text-transparent"
   const body = (
     <>
-      <span className={`num w-5 shrink-0 pt-0.5 text-right text-[11px] ${item ? "text-muted" : "text-transparent"}`}>
+      <span className={`num w-5 shrink-0 text-right text-[11px] leading-4 ${item ? "text-muted" : "text-transparent"}`}>
         {item ? item.rank ?? "—" : "0"}
       </span>
-      <span className="min-w-0 flex-1">
+      <span className="min-w-0 flex-1 leading-4">
         <span className={`block truncate text-[12px] ${nameClass}`}>{name}</span>
         <span className={`num block text-[11px] ${item ? toneClass(item.pct) : "text-transparent"}`}>{item ? pct(item.pct) : "0"}</span>
-        <span className={`mt-0.5 line-clamp-2 min-h-8 break-words text-[10px] leading-4 ${item?.hint ? "text-muted" : "text-transparent"}`}>
-          {item?.hint || "占位"}
-        </span>
       </span>
-      <span className="shrink-0 pt-0.5">
+      <span className="shrink-0">
         {item ? <ScoreMark adapt={item.adapt} /> : <span className="text-transparent">—</span>}
       </span>
     </>
   )
-  const className = "flex w-full min-w-0 items-start gap-1 border-b border-b-line/50 px-2 py-1.5 text-left"
+  const className = "flex h-10 w-full min-w-0 items-center gap-1 border-b border-b-line/50 px-2 py-1 text-left"
   if (!item) return <div className={className} aria-hidden={placeholder !== "none"}>{body}</div>
   return (
-    <button type="button" className={`${className} hover:bg-panel-2`} onClick={() => onOpen(item.code, item.name)}>
+    <button
+      type="button"
+      className={`${className} hover:bg-panel-2`}
+      title={item.hint || undefined}
+      onClick={() => onOpen(item.code, item.name)}
+    >
       {body}
     </button>
   )
@@ -97,7 +99,7 @@ function HotColumnBoard({
   columns: HotColumn[]
   onOpen: (code: string, name: string) => void
 }) {
-  // 每列单独排，表头才能在滚动时吸顶。行高按两行旁注留空，短榜用空行补齐，名次和分隔线才能对齐。
+  // 每列固定统一行高（h-10），短榜用透明空行补齐，保证三列名次和分隔线严格水平对齐。
   const rowCount = Math.max(1, ...columns.map((column) => column.items.length))
   return (
     <div
@@ -106,9 +108,16 @@ function HotColumnBoard({
     >
       {columns.map((column, index) => (
         <div key={column.id} className={`min-w-0 ${index > 0 ? "border-l border-l-line" : ""}`}>
-          <div className="sticky top-0 z-10 border-b border-b-line bg-panel px-2 py-1.5">
-            <div className="truncate text-[12px] text-gold">{column.name}</div>
-            <p className="line-clamp-2 min-h-8 break-words text-[10px] leading-4 text-muted">{column.note || "\u00a0"}</p>
+          <div
+            className="sticky top-0 z-10 flex items-center justify-between gap-1 border-b border-b-line bg-panel px-2 py-1"
+            title={column.note || undefined}
+          >
+            <span className="truncate text-[12px] font-medium text-gold">{column.name}</span>
+            {column.items.length === 0 && column.note ? (
+              <span className="truncate text-[10px] text-muted">{column.note}</span>
+            ) : (
+              <span className="num shrink-0 text-[10px] text-muted">{column.items.length}</span>
+            )}
           </div>
           {Array.from({ length: rowCount }, (_, row) => {
             const item = column.items[row]
