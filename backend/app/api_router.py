@@ -252,6 +252,16 @@ def build_api_router(hub_of: HubGetter) -> APIRouter:
             return fail(exc)
         return ok(data, stale, "东财人气 + 股吧热股 + 同花顺热榜")
 
+    @router.get("/auction")
+    async def auction(request: Request):
+        from app.auction_service import get_auction
+
+        try:
+            data, stale = await get_auction(hub_of(request))
+        except UpstreamError as exc:
+            return fail(exc)
+        return ok(data, stale, data.get("source") or "东方财富 + 腾讯行情 + 同花顺涨停原因")
+
     @router.get("/search")
     async def search_api(request: Request, q: str = Query("")):
         try:

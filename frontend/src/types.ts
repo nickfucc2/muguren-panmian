@@ -475,3 +475,59 @@ export interface Selection {
   kind: "industry" | "concept"
   pinned?: boolean
 }
+
+export interface AuctionBreakdownItem {
+  key: string
+  label: string
+  score: number
+  max: number
+  note: string
+}
+
+export interface AuctionRow {
+  code: string
+  name: string
+  market: string
+  st: boolean
+  prev_kind: "zt" | "zb" | string
+  prev_boards: number
+  prev_board_label: string
+  prev_reason: string
+  price: number | null
+  open: number | null
+  open_pct: number | null
+  pct: number | null
+  auction_amount: number | null
+  prev_amount: number | null
+  vol_ratio: number | null
+  auction_turnover: number | null
+  unmatched_net: number | null
+  unmatched_imbalance: number | null
+  is_one_word: boolean
+  veto: boolean
+  score: number | null
+  threshold: number
+  qualified: boolean
+  live_captured: boolean
+  industry: string
+  board_id: string
+  tags: string[]
+  breakdown: AuctionBreakdownItem[]
+}
+
+export interface AuctionList {
+  trade_date: string
+  prev_date: string
+  phase: string
+  march: "进军" | "震荡" | "撤军" | null
+  action: string | null
+  threshold: number
+  live_captured: boolean
+  is_preopen_watch: boolean
+  qualified_count: number
+  total_count: number
+  one_word_count: number
+  note: string
+  items: AuctionRow[]
+  source: string
+}

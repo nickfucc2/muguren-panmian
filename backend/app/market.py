@@ -138,6 +138,8 @@ PULSE_AUTO = os.environ.get("MUGUREN_PULSE", "1") != "0"
 MARKET_SNAP_AUTO = os.environ.get("MUGUREN_MARKET_SNAP", "1") != "0"
 # 测试里关掉板块资金分钟采集，避免单测启动时去拉财联社榜单。
 PLATE_FUND_AUTO = os.environ.get("MUGUREN_PLATE_FUND", "1") != "0"
+# 测试里关掉集合竞价盘前采集，避免单测启动后台协程。
+AUCTION_AUTO = os.environ.get("MUGUREN_AUCTION", "1") != "0"
 PULSE_CONCURRENCY = 4
 PULSE_CONCEPT_LIMIT = 60
 PULSE_MISS_TTL = 90
@@ -270,6 +272,9 @@ class Hub:
         # 当天财联社板块主力净流入分钟序列。重启后从磁盘快照接着画。
         self.plate_fund: dict | None = None
         self._plate_fund_task: asyncio.Task | None = None
+        # 集合竞价 09:15–09:25 盘前实时轨迹与 09:25 竞价额缓存：date -> {"ticks": ..., "first_min": ...}
+        self.auction_snaps: dict[str, dict] = {}
+        self._auction_task: asyncio.Task | None = None
 
     def start_warmer(self) -> None:
         if self._warm_task is None or self._warm_task.done():
@@ -281,6 +286,10 @@ class Hub:
             from app.plate_fund import plate_fund_loop
 
             self._plate_fund_task = asyncio.create_task(plate_fund_loop(self), name="muguren-plate-fund")
+        if AUCTION_AUTO and (self._auction_task is None or self._auction_task.done()):
+            from app.auction_service import auction_loop
+
+            self._auction_task = asyncio.create_task(auction_loop(self), name="muguren-auction")
 
     async def aclose(self) -> None:
         self._warm_stop.set()
@@ -302,6 +311,12 @@ class Hub:
             except (asyncio.TimeoutError, Exception):
                 self._plate_fund_task.cancel()
             self._plate_fund_task = None
+        if self._auction_task is not None:
+            try:
+                await asyncio.wait_for(self._auction_task, timeout=2)
+            except (asyncio.TimeoutError, Exception):
+                self._auction_task.cancel()
+            self._auction_task = None
         pending = [task for task in self.hot_concept_tasks.values() if not task.done()]
         pending.extend(task for task in self.pulse_tasks.values() if not task.done())
         pending.extend(task for task in self.market_snap_tasks.values() if not task.done())

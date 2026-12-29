@@ -181,7 +181,7 @@ export function StockTable({
   strategyCount?: number
   marketNode: string
   onMarket: (node: string) => void
-  onMode: (mode: "board" | "market" | "watch" | "strategy") => void
+  onMode: (mode: "board" | "market" | "watch" | "strategy" | "auction") => void
   onOpen: (code: string, name: string) => void
   onToggleStar: (code: string) => void
   onExplain: () => void
@@ -299,6 +299,7 @@ export function StockTable({
               ["market", "全市场"],
               ["watch", `自选 ${stars.length}`],
               ["strategy", `进军半路 ${strategyCount}`],
+              ["auction", "竞价选股"],
             ] as const).map(([id, label]) => (
               <button
                 key={id}

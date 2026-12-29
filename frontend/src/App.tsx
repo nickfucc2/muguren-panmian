@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { api, EO_AUTH_LOST_EVENT } from "./api"
+import { AuctionTable } from "./components/AuctionTable"
 import { BoardTable } from "./components/BoardTable"
 import { IndexStrip } from "./components/IndexStrip"
 import { RhythmBar } from "./components/RhythmBar"
@@ -7,7 +8,7 @@ import { SidePanel } from "./components/SidePanel"
 import { StockDrawer } from "./components/StockDrawer"
 import { StockTable } from "./components/StockTable"
 import { TopBar } from "./components/TopBar"
-import type { Board, Breadth, FlowPlateRow, GlobalQuote, Indices, Rhythm, SearchHit, Selection, Session, Spec, StockList, Turnover } from "./types"
+import type { AuctionList, Board, Breadth, FlowPlateRow, GlobalQuote, Indices, Rhythm, SearchHit, Selection, Session, Spec, StockList, Turnover } from "./types"
 import { loadWatchlist, saveWatchlist } from "./watchlist"
 
 function messageOf(err: unknown) {
@@ -29,9 +30,12 @@ export default function App() {
   const [boardStats, setBoardStats] = useState<Record<string, StockList["summary"]>>({})
   const [kind, setKind] = useState<"industry" | "concept">("industry")
   const [selection, setSelection] = useState<Selection | null>(null)
-  const [mode, setMode] = useState<"board" | "market" | "watch" | "strategy">("board")
+  const [mode, setMode] = useState<"board" | "market" | "watch" | "strategy" | "auction">("board")
   const [marketNode, setMarketNode] = useState("hs_a")
   const [stockData, setStockData] = useState<StockList | null>(null)
+  const [auctionData, setAuctionData] = useState<AuctionList | null>(null)
+  const [auctionLoading, setAuctionLoading] = useState(false)
+  const [auctionError, setAuctionError] = useState("")
   const [stars, setStars] = useState<string[]>(() => loadWatchlist())
   const [query, setQuery] = useState("")
   const [hits, setHits] = useState<SearchHit[]>([])
@@ -299,6 +303,7 @@ export default function App() {
     const requestKey = `${mode}|${boardId}|${marketNode}|${watchKey}`
     const switched = listKey.current !== requestKey
     listKey.current = requestKey
+    if (mode === "auction") return
     if (mode === "board" && !boardId) return
     if (mode === "watch" && watchKey === "") {
       setStockData(null)
@@ -408,6 +413,41 @@ export default function App() {
       window.clearTimeout(timer)
     }
   }, [stockEvery, phase, isMarch, mode])
+
+  // 竞价选股：仅点开该标签页时按需请求，平时零后台轮询
+  useEffect(() => {
+    if (mode !== "auction" || !stockEvery) return
+    let dead = false
+    let timer = 0
+    setAuctionLoading(true)
+    setAuctionError("")
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      try {
+        const res = await api<AuctionList>("/api/auction")
+        if (!dead) {
+          setAuctionData(res.data)
+          setAuctionError("")
+        }
+      } catch (err) {
+        if (!dead) setAuctionError(messageOf(err))
+      } finally {
+        if (!dead) setAuctionLoading(false)
+      }
+      if (!dead) {
+        const nextSec = phase === "auction" ? 5 : phase === "morning" || phase === "afternoon" ? Math.max(stockEvery, 20) : Math.max(heavyEvery || 60, 60)
+        timer = window.setTimeout(run, nextSec * 1000)
+      }
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [mode, stockEvery, heavyEvery, phase])
 
   useEffect(() => {
     const text = query.trim()
@@ -658,6 +698,18 @@ export default function App() {
           </div>
         )}
         <div className="flex min-h-0 flex-1 flex-col">
+        {mode === "auction" ? (
+          <AuctionTable
+            list={auctionData}
+            error={auctionError}
+            loading={auctionLoading}
+            stars={stars}
+            strategyCount={strategyCount}
+            onMode={setMode}
+            onOpen={(code, name) => setDrawer({ code, name })}
+            onToggleStar={toggleStar}
+          />
+        ) : (
         <StockTable
           key={`${mode}|${mode === "market" ? marketNode : mode === "strategy" ? "strategy" : selection?.id || "watch"}`}
           mode={mode}
@@ -704,6 +756,7 @@ export default function App() {
           focusCode={focusCode}
           onFocused={(code) => setFocusCode((current) => (current === code ? null : current))}
         />
+        )}
         </div>
           </div>
           <div className="order-3 flex h-[42svh] min-h-[240px] min-w-0 flex-col xl:col-start-1 xl:row-start-2 xl:h-full xl:min-h-0">
