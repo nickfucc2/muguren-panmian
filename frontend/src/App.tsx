@@ -45,7 +45,6 @@ export default function App() {
   // 搜索个股后，左侧申万一级列表要定位并高亮的行业。右侧仍停在这只股票所属的板块。
   const [locateIndustry, setLocateIndustry] = useState<string | null>(null)
   const [locateSeq, setLocateSeq] = useState(0)
-  const [sideTab, setSideTab] = useState("涨跌停")
   const [strategyCount, setStrategyCount] = useState(0)
   const [previewAuthLost, setPreviewAuthLost] = useState(false)
   const globalsRef = useRef<GlobalQuote[]>([])
@@ -54,7 +53,6 @@ export default function App() {
   stockDataRef.current = stockData
   const listKey = useRef("")
   const boardsByKind = useRef<{ industry: Board[]; concept: Board[] }>({ industry: [], concept: [] })
-  const hotWide = sideTab === "热榜"
   const indexEvery = session?.polls.indices
   const boardEvery = session?.polls.boards
   const stockEvery = session?.polls.stocks
@@ -567,13 +565,7 @@ export default function App() {
           breadthError={errors.breadth}
         />
         <RhythmBar session={session} />
-        <div
-          className={`mt-1 grid min-w-0 grid-cols-1 gap-1.5 xl:h-[calc(100vh-9.15rem)] ${
-            hotWide
-              ? "xl:grid-cols-[minmax(560px,1.15fr)_minmax(0,1fr)] xl:[grid-template-rows:minmax(0,0.85fr)_minmax(0,1.25fr)]"
-              : "xl:grid-cols-[minmax(400px,0.82fr)_minmax(0,1.28fr)] xl:[grid-template-rows:minmax(0,0.92fr)_minmax(0,1.08fr)]"
-          }`}
-        >
+        <div className="mt-1 grid min-w-0 grid-cols-1 gap-1.5 xl:h-[calc(100vh-9.15rem)] xl:grid-cols-[minmax(400px,0.82fr)_minmax(0,1.28fr)] xl:[grid-template-rows:minmax(0,0.92fr)_minmax(0,1.08fr)]">
           <div className="order-1 flex h-[38svh] min-h-[240px] min-w-0 flex-col xl:col-start-1 xl:row-start-1 xl:h-full xl:min-h-0">
           <BoardTable
             kind={kind}
@@ -778,7 +770,6 @@ export default function App() {
               setLocateIndustry(null)
               setSelection({ id: targetId, name: targetName, kind: targetKind, pinned: true })
             }}
-            onTabChange={setSideTab}
           />
           </div>
         </div>
