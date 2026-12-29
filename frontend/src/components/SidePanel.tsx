@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react"
 import { api } from "../api"
 import { amount, pct, toneClass } from "../format"
-import type { BoardLadder, Flow, FlowPlateRow, Hot, HotColumn, HotConcept, HotItem, HotMerged, Lhb, LimitReview, LimitRow, Limits, Move, Session, Unusual } from "../types"
+import type { BoardLadder, Flow, FlowPlateRow, Hot, HotColumn, HotConcept, HotItem, HotMerged, Lhb, LimitReview, LimitRow, Limits, Session } from "../types"
 import { FlowBoard, type FlowLimit, type FlowSideFilter } from "./FlowBoard"
 import { HeaderNote } from "./HeaderNote"
 import { ScoreMark } from "./ScoreMark"
 
-const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "精灵", "热榜"] as const
+const TABS = ["涨跌停", "梯队", "资金", "龙虎榜", "热榜"] as const
 type Tab = (typeof TABS)[number]
 
 function hotNoteText(row: { note_kind?: string; reason?: string | null; board_label?: string | null; concepts?: HotConcept[] }): string {
@@ -133,26 +133,6 @@ function HotColumnBoard({
         </div>
       ))}
     </div>
-  )
-}
-
-function MoveList({ items, onOpen }: { items: Move[]; onOpen: (code: string, name: string) => void }) {
-  if (items.length === 0) return <p className="px-3 py-3 text-sm text-muted">这一栏暂时没有记录</p>
-  return (
-    <ul className="divide-y divide-line/70">
-      {items.map((item, index) => (
-        <li key={`${item.code}-${item.kind}-${item.time}-${index}`}>
-          <button type="button" className="flex w-full items-baseline gap-2 px-3 py-1.5 text-left text-[13px] hover:bg-panel-2" onClick={() => onOpen(item.code, item.name)}>
-            <span className="num w-16 shrink-0 text-[11px] text-muted">{item.time || "—"}</span>
-            <span className="w-16 shrink-0 text-gold">{item.kind}</span>
-            <span className="truncate">{item.name}</span>
-            <span className="ml-auto truncate text-[11px] text-muted">{item.detail}</span>
-            {item.strength != null && <span className="num shrink-0 text-[11px] text-muted" title="强度">强度 {Math.round(item.strength)}</span>}
-            {item.pct != null && <span className={`num ${toneClass(item.pct)}`}>{pct(item.pct)}</span>}
-          </button>
-        </li>
-      ))}
-    </ul>
   )
 }
 
@@ -300,7 +280,6 @@ export function SidePanel({
   const [limits, setLimits] = useState<Limits | null>(null)
   const [flow, setFlow] = useState<Flow | null>(null)
   const [lhb, setLhb] = useState<Lhb | null>(null)
-  const [unusual, setUnusual] = useState<Unusual | null>(null)
   const [hot, setHot] = useState<Hot | null>(null)
   const [hotError, setHotError] = useState("")
   const [hotView, setHotView] = useState<"columns" | "merged">("columns")
@@ -313,8 +292,6 @@ export function SidePanel({
   const [boardLadderError, setBoardLadderError] = useState("")
   const [limitsError, setLimitsError] = useState("")
   const [lhbError, setLhbError] = useState("")
-  const [unusualError, setUnusualError] = useState("")
-  const [unusualScope, setUnusualScope] = useState<"market" | "board">("market")
   const [flowError, setFlowError] = useState("")
   const [flowKind, setFlowKind] = useState<"industry" | "concept">("concept")
   const [flowSide, setFlowSide] = useState<FlowSideFilter>("in")
@@ -326,7 +303,7 @@ export function SidePanel({
   const boardId = board?.id || ""
 
   useEffect(() => {
-    if (!heavy) return
+    if (!heavy || (tab !== "涨跌停" && tab !== "梯队")) return
     let dead = false
     let timer = 0
     const run = async () => {
@@ -335,28 +312,15 @@ export function SidePanel({
         return
       }
       let limitsPending = false
-      const take = async <T,>(path: string, apply: (data: T) => void, fail: (message: string) => void) => {
-        try {
-          const res = await api<T>(path)
-          if (dead) return null
-          apply(res.data)
-          fail("")
-          return res.data
-        } catch (err) {
-          if (!dead) fail(err instanceof Error ? err.message : "加载失败")
-          return null
-        }
+      try {
+        const res = await api<Limits>("/api/limits")
+        if (dead) return
+        setLimits(res.data)
+        setLimitsError("")
+        if (res.data?.themes_pending) limitsPending = true
+      } catch (err) {
+        if (!dead) setLimitsError(err instanceof Error ? err.message : "涨跌停加载失败")
       }
-      const unusualPath =
-        unusualScope === "board" && boardId
-          ? `/api/unusual?node=${encodeURIComponent(boardId)}`
-          : "/api/unusual"
-      const [limitsData] = await Promise.all([
-        take<Limits>("/api/limits", setLimits, setLimitsError),
-        take<Lhb>("/api/lhb", setLhb, setLhbError),
-        take<Unusual>(unusualPath, setUnusual, setUnusualError),
-      ])
-      if (limitsData?.themes_pending) limitsPending = true
       if (!dead) {
         const nextMs = limitsPending ? Math.min(heavy * 1000, 2500) : heavy * 1000
         timer = window.setTimeout(run, nextMs)
@@ -367,7 +331,33 @@ export function SidePanel({
       dead = true
       window.clearTimeout(timer)
     }
-  }, [heavy, phase, unusualScope, boardId])
+  }, [tab, heavy, phase])
+
+  useEffect(() => {
+    if (!heavy || tab !== "龙虎榜") return
+    let dead = false
+    let timer = 0
+    const run = async () => {
+      if (document.hidden) {
+        timer = window.setTimeout(run, 1500)
+        return
+      }
+      try {
+        const res = await api<Lhb>("/api/lhb")
+        if (dead) return
+        setLhb(res.data)
+        setLhbError("")
+      } catch (err) {
+        if (!dead) setLhbError(err instanceof Error ? err.message : "龙虎榜加载失败")
+      }
+      if (!dead) timer = window.setTimeout(run, Math.max(heavy, 60) * 1000)
+    }
+    run()
+    return () => {
+      dead = true
+      window.clearTimeout(timer)
+    }
+  }, [tab, heavy, phase])
   useEffect(() => {
     if (!heavy || tab !== "梯队" || ladderScope !== "board" || !boardId) return
     let dead = false
@@ -778,7 +768,8 @@ export function SidePanel({
         {tab === "龙虎榜" && (
           <div>
             {lhbError && <p className="px-3 py-2 text-[12px] text-up">{lhbError}</p>}
-            <p className="px-3 py-2 text-[11px] text-muted">{lhb?.source} {lhb?.date}</p>
+            {!lhb && !lhbError && <p className="px-3 py-4 text-sm text-muted">加载中</p>}
+            {lhb && <p className="px-3 py-2 text-[11px] text-muted">{lhb.source} {lhb.date}</p>}
             {lhb && lhb.items.length === 0 && <p className="px-3 py-4 text-sm text-muted">{lhb.empty || "这一交易日没有龙虎榜"}</p>}
             <ul>
               {(lhb?.items || []).map((row, index) => (
@@ -794,37 +785,6 @@ export function SidePanel({
                 </li>
               ))}
             </ul>
-          </div>
-        )}
-        {tab === "精灵" && (
-          <div>
-            <div className="flex flex-wrap items-center gap-1 px-2 py-1 text-[12px]">
-              {([
-                ["market", "全市场"],
-                ["board", "板块内"],
-              ] as const).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={`rounded px-2 py-0.5 ${unusualScope === id ? "bg-ink text-paper" : "text-muted"}`}
-                  onClick={() => setUnusualScope(id)}
-                >
-                  {label}
-                </button>
-              ))}
-              {unusualScope === "board" && (
-                <span className="text-[11px] text-muted">
-                  {board ? `当前：${board.name}` : "先在左侧点一个板块"}
-                </span>
-              )}
-            </div>
-            {unusualError && <p className="px-3 py-2 text-[12px] text-up">{unusualError}</p>}
-            <p className="px-3 py-2 text-[11px] leading-5 text-muted">{unusual?.live_note}</p>
-            <div className="px-3 text-[12px] text-gold">刚刚 · 已按强度去重排序</div>
-            <MoveList items={unusual?.live || []} onOpen={onOpen} />
-            <p className="px-3 py-2 text-[11px] leading-5 text-muted">{unusual?.scan_note}</p>
-            <div className="px-3 text-[12px] text-gold">{unusual?.mode === "live" ? "当前扫描" : "收盘扫描"} · 已降噪</div>
-            <MoveList items={unusual?.scan || []} onOpen={onOpen} />
           </div>
         )}
         {tab === "热榜" && (

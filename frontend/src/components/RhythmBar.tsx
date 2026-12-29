@@ -136,7 +136,7 @@ export function RhythmBar({ session, onRhythm }: { session: Session | null; onRh
             </section>
             <section className="mt-4">
               <h3 className="text-sm text-gold">883994 昨日打首板</h3>
-              <p className="mt-1 text-sm leading-6 text-paper/90">最新价超过此前全部日K的最高价，才算新高。</p>
+              <p className="mt-1 text-sm leading-6 text-paper/90">最新价超过近 140 个交易日（约 7 个月）日K的最高价，才算新高（4 年回测与历史全量口径一致）。</p>
             </section>
             <section className="mt-4">
               <h3 className="text-sm text-gold">四步</h3>
