@@ -484,6 +484,30 @@ export interface AuctionBreakdownItem {
   note: string
 }
 
+export type AuctionRole = "龙头" | "中军" | "前排"
+
+export interface AuctionThemeMember {
+  code: string
+  name: string
+  prev_board_label: string
+  score: number | null
+  open_pct: number | null
+  pct: number | null
+  role_reason: string
+}
+
+export interface AuctionThemeGroup {
+  name: string
+  board_id: string
+  count: number
+  qualified_count: number
+  avg_score: number | null
+  leaders: AuctionThemeMember[]
+  core_army: AuctionThemeMember[]
+  frontline: AuctionThemeMember[]
+  codes: string[]
+}
+
 export interface AuctionRow {
   code: string
   name: string
@@ -491,6 +515,7 @@ export interface AuctionRow {
   st: boolean
   prev_kind: "zt" | "zb" | string
   prev_boards: number
+  prev_ct?: number
   prev_board_label: string
   prev_reason: string
   price: number | null
@@ -499,6 +524,8 @@ export interface AuctionRow {
   pct: number | null
   auction_amount: number | null
   prev_amount: number | null
+  prev_turnover?: number | null
+  float_mv?: number | null
   vol_ratio: number | null
   auction_turnover: number | null
   unmatched_net: number | null
@@ -511,6 +538,10 @@ export interface AuctionRow {
   live_captured: boolean
   industry: string
   board_id: string
+  theme_group?: string
+  theme_board_id?: string
+  role?: AuctionRole | null
+  role_reason?: string
   tags: string[]
   breakdown: AuctionBreakdownItem[]
 }
@@ -529,5 +560,7 @@ export interface AuctionList {
   one_word_count: number
   note: string
   items: AuctionRow[]
+  theme_groups?: AuctionThemeGroup[]
+  themes_pending?: boolean
   source: string
 }

@@ -414,11 +414,12 @@ export default function App() {
     }
   }, [stockEvery, phase, isMarch, mode])
 
-  // 竞价选股：仅点开该标签页时按需请求，平时零后台轮询
+  // 竞价选股：仅点开该标签页时按需请求，平时零后台轮询；若题材聚簇后台补齐中则 2.2s 快速补拉
   useEffect(() => {
     if (mode !== "auction" || !stockEvery) return
     let dead = false
     let timer = 0
+    let refills = 0
     setAuctionLoading(true)
     setAuctionError("")
     const run = async () => {
@@ -426,21 +427,23 @@ export default function App() {
         timer = window.setTimeout(run, 1500)
         return
       }
+      let nextMs = (phase === "auction" ? 5 : phase === "morning" || phase === "afternoon" ? Math.max(stockEvery, 20) : Math.max(heavyEvery || 60, 60)) * 1000
       try {
         const res = await api<AuctionList>("/api/auction")
         if (!dead) {
           setAuctionData(res.data)
           setAuctionError("")
+          if (res.data.themes_pending && refills < 6) {
+            refills += 1
+            nextMs = 2200
+          }
         }
       } catch (err) {
         if (!dead) setAuctionError(messageOf(err))
       } finally {
         if (!dead) setAuctionLoading(false)
       }
-      if (!dead) {
-        const nextSec = phase === "auction" ? 5 : phase === "morning" || phase === "afternoon" ? Math.max(stockEvery, 20) : Math.max(heavyEvery || 60, 60)
-        timer = window.setTimeout(run, nextSec * 1000)
-      }
+      if (!dead) timer = window.setTimeout(run, nextMs)
     }
     run()
     return () => {
@@ -708,6 +711,21 @@ export default function App() {
             onMode={setMode}
             onOpen={(code, name) => setDrawer({ code, name })}
             onToggleStar={toggleStar}
+            onSelectTheme={(id, name) => {
+              setFocusCode(null)
+              setMode("board")
+              setLevel2Parent(null)
+              setLevel2Boards([])
+              setLevel2Error("")
+              if (kind !== "concept") {
+                setKind("concept")
+                const cached = boardsByKind.current.concept
+                setBoards(cached)
+                setBoardsLoading(cached.length === 0)
+                setErrors((prev) => ({ ...prev, boards: "" }))
+              }
+              setSelection({ id, name, kind: "concept" })
+            }}
           />
         ) : (
         <StockTable

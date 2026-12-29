@@ -1,6 +1,8 @@
 from app.auction import (
+    OTHER_AUCTION_GROUP,
     AuctionTick,
     analyze_live_ticks,
+    annotate_auction_roles,
     auction_threshold,
     parse_tencent_auction_ticks,
     parse_tencent_first_minute,
@@ -249,3 +251,118 @@ def test_dynamic_rhythm_thresholds_and_post_open_renormalization():
     assert post["unmatched_net"] is None
     assert post["score"] == 100.0
     assert post["qualified"] is True
+
+
+def _row(
+    code: str,
+    name: str,
+    theme_group: str,
+    *,
+    theme_board_id: str = "ths_300001",
+    prev_kind: str = "zt",
+    prev_boards: int = 1,
+    prev_ct: int = 1,
+    prev_board_label: str = "首板",
+    prev_amount: float = 8e8,
+    prev_turnover: float = 10.0,
+    float_mv: float = 5e9,
+    auction_amount: float = 6e7,
+    open_pct: float = 3.0,
+    score: float = 82.0,
+    qualified: bool = True,
+    is_one_word: bool = False,
+    veto: bool = False,
+) -> dict:
+    return {
+        "code": code,
+        "name": name,
+        "theme_group": theme_group,
+        "theme_board_id": theme_board_id,
+        "prev_kind": prev_kind,
+        "prev_boards": prev_boards,
+        "prev_ct": prev_ct,
+        "prev_board_label": prev_board_label,
+        "prev_amount": prev_amount,
+        "prev_turnover": prev_turnover,
+        "float_mv": float_mv,
+        "auction_amount": auction_amount,
+        "open_pct": open_pct,
+        "pct": open_pct,
+        "score": score,
+        "qualified": qualified,
+        "is_one_word": is_one_word,
+        "veto": veto,
+    }
+
+
+def test_annotate_auction_roles_assigns_leader_core_army_and_frontline():
+    items = [
+        # 共振组：网络安全（含高度龙头、稳健大盘中军、高换手伪中军、前排先锋、一字板）
+        _row("002212", "天融信", "网络安全", prev_boards=3, prev_ct=3, prev_board_label="3连板", score=86.0),
+        _row(
+            "002439",
+            "启明星辰",
+            "网络安全",
+            prev_boards=1,
+            float_mv=180e8,
+            prev_amount=22e8,
+            prev_turnover=12.5,
+            score=91.0,
+        ),
+        _row(
+            "002999",
+            "高换手妖股",
+            "网络安全",
+            prev_boards=1,
+            float_mv=160e8,
+            prev_amount=30e8,
+            prev_turnover=43.6,  # >= 32%，不可错标中军
+            score=76.0,
+        ),
+        _row("300454", "深信服", "网络安全", prev_boards=1, float_mv=90e8, score=84.0, open_pct=2.5),
+        _row("002368", "一字跟风", "网络安全", prev_boards=1, score=88.0, is_one_word=True, qualified=False),
+        # 全首板共振组：商业航天（不应强造假龙头，但允许中军与前排）
+        _row(
+            "600118",
+            "中国卫星",
+            "商业航天",
+            theme_board_id="ths_300002",
+            prev_boards=1,
+            prev_ct=1,
+            float_mv=260e8,
+            prev_amount=28e8,
+            prev_turnover=9.0,
+            score=85.0,
+        ),
+        _row("002151", "北斗星通", "商业航天", theme_board_id="ths_300002", prev_boards=1, prev_ct=1, score=79.0),
+        # 独立逻辑组：不标注角色且排在最后
+        _row("600000", "独立样本", OTHER_AUCTION_GROUP, theme_board_id="", prev_boards=4, prev_ct=4, score=95.0),
+    ]
+
+    groups = annotate_auction_roles(items)
+    by_code = {r["code"]: r for r in items}
+
+    assert by_code["002212"]["role"] == "龙头"
+    assert "3连板" in by_code["002212"]["role_reason"]
+    assert by_code["002439"]["role"] == "中军"
+    assert "180亿" in by_code["002439"]["role_reason"]
+    # 高换手股被剔除中军，但竞价分 76 仍可归前排
+    assert by_code["002999"]["role"] == "前排"
+    assert by_code["300454"]["role"] == "前排"
+    # 一字板不标前排
+    assert by_code["002368"]["role"] is None
+
+    # 全首板组不强造假龙头
+    assert by_code["600118"]["role"] == "中军"
+    assert by_code["002151"]["role"] == "前排"
+
+    # 独立逻辑组不标角色，且排在汇总列表末尾
+    assert by_code["600000"]["role"] is None
+    assert [g["name"] for g in groups] == ["网络安全", "商业航天", OTHER_AUCTION_GROUP]
+    net_group = groups[0]
+    assert [m["code"] for m in net_group["leaders"]] == ["002212"]
+    assert [m["code"] for m in net_group["core_army"]] == ["002439"]
+    assert [m["code"] for m in net_group["frontline"]] == ["300454", "002999"]
+    assert net_group["codes"][0] == "002212"  # 龙头排组内最前
+    assert net_group["codes"][-1] == "002368"  # 一字板沉组尾
+

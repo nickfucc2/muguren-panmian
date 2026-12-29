@@ -413,6 +413,10 @@ def score_auction_candidate(
     march: str | None = None,
     industry: str = "",
     board_id: str = "",
+    prev_ct: int = 0,
+    prev_turnover: float | None = None,
+    theme_group: str = "",
+    theme_board_id: str = "",
 ) -> dict:
     """计算单只候选股的集合竞价综合评分与完整明细。"""
     live_info = analyze_live_ticks(ticks or [])
@@ -553,6 +557,186 @@ def score_auction_candidate(
         "live_captured": live_info["has_live"],
         "industry": industry,
         "board_id": board_id,
+        "float_mv": float_mv,
+        "prev_ct": prev_ct,
+        "prev_turnover": prev_turnover,
+        "theme_group": theme_group,
+        "theme_board_id": theme_board_id,
+        "role": None,
+        "role_reason": "",
         "tags": tags[:4],
         "breakdown": breakdown,
     }
+
+
+OTHER_AUCTION_GROUP = "其他（独立逻辑）"
+ROLE_ORDER = {"龙头": 0, "中军": 1, "前排": 2}
+
+
+def _brief_member(row: dict) -> dict:
+    return {
+        "code": row["code"],
+        "name": row["name"],
+        "prev_board_label": row.get("prev_board_label") or "",
+        "score": row.get("score"),
+        "open_pct": row.get("open_pct"),
+        "pct": row.get("pct"),
+        "role_reason": row.get("role_reason") or "",
+    }
+
+
+def annotate_auction_roles(items: list[dict]) -> list[dict]:
+    """在每个相似概念共振组内，按硬量化口径标注「龙头 / 中军 / 前排」并返回题材汇总。
+
+    - 龙头（最多 2 只）：组内昨日涨停且存在高度股（连板≥2 或几天几板≥2）时的最高高度标杆；全首板组不强造假龙头。
+    - 中军（最多 2 只）：流通市值 ≥ 120 亿（优先 ≥ 150 亿）+ 昨成交额 ≥ 12 亿或竞价额 ≥ 4000 万 + 昨换手 < 32%（防高换手情绪妖股错标中军）。
+    - 前排（最多 3 只）：非一字、未否决的剩余同组标的中，竞价表现靠前（竞价分 ≥ 70 或高开 ≥ 1% 或弱转强红开）的先锋梯队。
+    """
+    grouped: dict[str, list[dict]] = {}
+    board_ids: dict[str, str] = {}
+    for row in items:
+        row["role"] = None
+        row["role_reason"] = ""
+        name = str(row.get("theme_group") or "").strip() or OTHER_AUCTION_GROUP
+        row["theme_group"] = name
+        grouped.setdefault(name, []).append(row)
+        if row.get("theme_board_id") and name not in board_ids:
+            board_ids[name] = str(row["theme_board_id"])
+
+    summary_groups: list[dict] = []
+    for name, members in grouped.items():
+        leaders: list[dict] = []
+        core_army: list[dict] = []
+        frontline: list[dict] = []
+
+        if name != OTHER_AUCTION_GROUP and len(members) >= 2:
+            assigned: set[str] = set()
+
+            # 1) 龙头：组内昨日涨停且具备高度（连板 >= 2 或 几天几板 ct >= 2）的最高标杆
+            zt_high = [
+                r for r in members
+                if r.get("prev_kind") == "zt"
+                and not r.get("veto")
+                and (int(r.get("prev_boards") or 0) >= 2 or int(r.get("prev_ct") or 0) >= 2)
+            ]
+            if zt_high:
+                best_key = max((int(r.get("prev_boards") or 0), int(r.get("prev_ct") or 0)) for r in zt_high)
+                top_leaders = [
+                    r for r in zt_high
+                    if (int(r.get("prev_boards") or 0), int(r.get("prev_ct") or 0)) == best_key
+                ]
+                top_leaders.sort(
+                    key=lambda r: (
+                        -(r.get("score") if r.get("score") is not None else -1.0),
+                        -(r.get("auction_amount") or 0.0),
+                    )
+                )
+                for r in top_leaders[:2]:
+                    r["role"] = "龙头"
+                    r["role_reason"] = f"组内最高高度（{r.get('prev_board_label') or f'{best_key[0]}连板'}）"
+                    assigned.add(r["code"])
+                    leaders.append(_brief_member(r))
+
+            # 2) 中军：大流通市值（≥120亿，优先≥150亿）+ 大成交容量 + 换手克制（<32%，防高换手妖股错标）
+            army_pool = []
+            for r in members:
+                if r["code"] in assigned or r.get("veto"):
+                    continue
+                mv = r.get("float_mv")
+                prev_amt = r.get("prev_amount") or 0.0
+                auc_amt = r.get("auction_amount") or 0.0
+                prev_turn = r.get("prev_turnover")
+                if mv is None or mv < 120e8:
+                    continue
+                if prev_amt < 12e8 and auc_amt < 4e7:
+                    continue
+                if prev_turn is not None and prev_turn >= 32.0:
+                    continue
+                army_pool.append(r)
+            army_pool.sort(
+                key=lambda r: (
+                    1 if (r.get("float_mv") or 0.0) >= 150e8 else 0,
+                    r.get("prev_amount") or 0.0,
+                    r.get("float_mv") or 0.0,
+                ),
+                reverse=True,
+            )
+            for r in army_pool[:2]:
+                mv_yi = (r.get("float_mv") or 0.0) / 1e8
+                amt_yi = (r.get("prev_amount") or 0.0) / 1e8
+                auc_wan = (r.get("auction_amount") or 0.0) / 1e4
+                r["role"] = "中军"
+                if (r.get("prev_amount") or 0.0) >= 12e8:
+                    r["role_reason"] = f"流通 {mv_yi:.0f}亿 · 昨成交 {amt_yi:.1f}亿"
+                else:
+                    r["role_reason"] = f"流通 {mv_yi:.0f}亿 · 竞价 {auc_wan:.0f}万"
+                assigned.add(r["code"])
+                core_army.append(_brief_member(r))
+
+            # 3) 前排：剩余未否决、非一字的同题材竞价先锋（最多 3 只，须至少 65 分防止低分弱股凑数）
+            front_pool = []
+            for r in members:
+                if r["code"] in assigned or r.get("veto") or r.get("is_one_word"):
+                    continue
+                sc = r.get("score")
+                op = r.get("open_pct")
+                if sc is None or sc < 65.0:
+                    continue
+                is_20cm = str(r.get("code") or "").startswith(("30", "68"))
+                strong_enough = (
+                    sc >= 70.0
+                    or (op is not None and op >= 1.0)
+                    or (r.get("prev_kind") == "zb" and op is not None and op >= 0.0)
+                    or (is_20cm and op is not None and op >= 0.5)
+                )
+                if strong_enough:
+                    front_pool.append(r)
+            front_pool.sort(
+                key=lambda r: (
+                    1 if r.get("qualified") else 0,
+                    r.get("score") if r.get("score") is not None else -1.0,
+                    r.get("auction_amount") or 0.0,
+                ),
+                reverse=True,
+            )
+            for r in front_pool[:3]:
+                sc_text = f"{r['score']:.1f}分" if r.get("score") is not None else "高开先锋"
+                op_text = f"{r['open_pct']:+.2f}%" if r.get("open_pct") is not None else ""
+                r["role"] = "前排"
+                r["role_reason"] = f"同题材竞价前排（{sc_text}{f' · {op_text}' if op_text else ''}）"
+                assigned.add(r["code"])
+                frontline.append(_brief_member(r))
+
+        scores = [r["score"] for r in members if r.get("score") is not None]
+        avg_score = round(sum(scores) / len(scores), 1) if scores else None
+        ordered_members = sorted(
+            members,
+            key=lambda r: (
+                1 if (r.get("is_one_word") or r.get("veto")) else 0,
+                ROLE_ORDER.get(str(r.get("role") or ""), 9),
+                -(r.get("score") if r.get("score") is not None else -1.0),
+                -(r.get("auction_amount") or 0.0),
+            ),
+        )
+        summary_groups.append({
+            "name": name,
+            "board_id": board_ids.get(name, ""),
+            "count": len(members),
+            "qualified_count": sum(1 for r in members if r.get("qualified")),
+            "avg_score": avg_score,
+            "leaders": leaders,
+            "core_army": core_army,
+            "frontline": frontline,
+            "codes": [r["code"] for r in ordered_members],
+        })
+
+    summary_groups.sort(
+        key=lambda g: (
+            1 if g["name"] == OTHER_AUCTION_GROUP else 0,
+            -g["count"],
+            -g["qualified_count"],
+            -(g["avg_score"] if g["avg_score"] is not None else -1.0),
+            g["name"],
+        )
+    )
+    return summary_groups

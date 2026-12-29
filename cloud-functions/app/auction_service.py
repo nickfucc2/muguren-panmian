@@ -9,7 +9,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.auction import (
+    OTHER_AUCTION_GROUP,
     AuctionTick,
+    annotate_auction_roles,
     auction_threshold,
     parse_tencent_auction_ticks,
     parse_tencent_first_minute,
@@ -19,7 +21,15 @@ from app.auction import (
 )
 from app.cache import UpstreamError
 from app.clock import now_sh, session_info
-from app.parsers import days_boards_text, fnum, is_st_name, norm_code, parse_limit_pool, tencent_symbol
+from app.parsers import (
+    cluster_limit_themes,
+    days_boards_text,
+    fnum,
+    is_st_name,
+    norm_code,
+    parse_limit_pool,
+    tencent_symbol,
+)
 
 if TYPE_CHECKING:
     from app.market import Hub
@@ -129,28 +139,38 @@ async def _resolve_auction_dates(hub: Hub) -> tuple[str, str, bool]:
     return target, _prev_before(target), False
 
 
+class _EmptyCandidates(Exception):
+    pass
+
+
 async def _fetch_em_pool_for_date(hub: Hub, kind: str, path: str, trade_date: str, page_size: int = 120) -> list[dict]:
     from app.market import _json, _pool_sort
 
-    try:
-        payload = await _json(
-            hub,
-            "https://push2ex.eastmoney.com" + path,
-            {
-                "ut": "7eea3edcaed734bea9cbfc24409ed989",
-                "dpt": "wz.ztzt",
-                "Pageindex": 0,
-                "pagesize": page_size,
-                "sort": _pool_sort(kind),
-                "date": trade_date,
-            },
-            8,
-            "东方财富涨跌停池",
-        )
-        parsed = parse_limit_pool(payload, kind)
-        return parsed.get("rows") or []
-    except Exception:
-        return []
+    for attempt in range(2):
+        try:
+            payload = await _json(
+                hub,
+                "https://push2ex.eastmoney.com" + path,
+                {
+                    "ut": "7eea3edcaed734bea9cbfc24409ed989",
+                    "dpt": "wz.ztzt",
+                    "Pageindex": 0,
+                    "pagesize": page_size,
+                    "sort": _pool_sort(kind),
+                    "date": trade_date,
+                },
+                8,
+                "东方财富涨跌停池",
+            )
+            parsed = parse_limit_pool(payload, kind)
+            rows = parsed.get("rows") or []
+            if rows or attempt == 1:
+                return rows
+        except Exception:
+            if attempt == 1:
+                return []
+        await asyncio.sleep(0.4)
+    return []
 
 
 async def _load_candidates(hub: Hub, prev_date: str) -> list[dict]:
@@ -197,9 +217,11 @@ async def _load_candidates(hub: Hub, prev_date: str) -> list[dict]:
                 "st": is_st_name(name),
                 "prev_kind": prev_kind,
                 "prev_boards": boards,
+                "prev_ct": int(row.get("count_in_days") or 0),
                 "prev_board_label": label,
                 "prev_reason": str(reasons.get(code) or "").strip(),
                 "prev_amount": fnum(row.get("amount")),
+                "prev_turnover": fnum(row.get("turnover")),
                 "float_mv": fnum(row.get("float_mv")),
                 "industry": industry,
                 "board_id": sw1_id,
@@ -213,10 +235,16 @@ async def _load_candidates(hub: Hub, prev_date: str) -> list[dict]:
             if len(candidates) >= AUCTION_MAX_CANDIDATES:
                 break
             _push(row, "zb")
+        if not candidates:
+            # 切勿把东财瞬时超时导致的空列表写进 30 分钟缓存
+            raise _EmptyCandidates(prev_date)
         return candidates
 
-    rows, _stale = await hub.store.fetch(cache_key, 1800, factory, stale=12 * 3600, prefer_stale=True)
-    return rows
+    try:
+        rows, _stale = await hub.store.fetch(cache_key, 1800, factory, stale=12 * 3600, prefer_stale=True)
+        return rows
+    except _EmptyCandidates:
+        return []
 
 
 async def _fetch_tencent_batch(hub: Hub, codes: list[str]) -> dict[str, AuctionTick]:
@@ -344,14 +372,14 @@ async def auction_loop(hub: Hub) -> None:
 
 
 async def get_auction(hub: Hub) -> tuple[dict, bool]:
-    """返回「竞价选股」打分列表与元信息。"""
-    from app.market import get_rhythm
+    """返回「竞价选股」打分列表、相似题材聚簇与龙头/中军/前排标注。"""
+    from app.market import _load_limit_themes, get_rhythm
 
     info = session_info()
     phase = str(info.get("phase") or "")
     ttl = 4 if phase == "auction" else (20 if info["active"] else 300)
 
-    async def factory():
+    async def base_factory():
         target_date, prev_date, is_preopen_watch = await _resolve_auction_dates(hub)
         candidates = await _load_candidates(hub, prev_date)
 
@@ -366,29 +394,25 @@ async def get_auction(hub: Hub) -> tuple[dict, bool]:
 
         threshold = auction_threshold(march)
         if not candidates:
-            return {
-                "trade_date": target_date,
-                "prev_date": prev_date,
-                "phase": phase,
-                "march": march,
-                "action": action,
-                "threshold": threshold,
-                "live_captured": False,
-                "is_preopen_watch": is_preopen_watch,
-                "qualified_count": 0,
-                "total_count": 0,
-                "one_word_count": 0,
-                "note": f"暂未拿到 {prev_date} 昨日涨停/炸板候选池。",
-                "items": [],
-                "source": "东方财富 + 腾讯行情 + 同花顺涨停原因",
-            }
+            raise _EmptyCandidates(
+                json.dumps(
+                    {
+                        "target_date": target_date,
+                        "prev_date": prev_date,
+                        "phase": phase,
+                        "march": march,
+                        "action": action,
+                        "threshold": threshold,
+                        "is_preopen_watch": is_preopen_watch,
+                    },
+                    ensure_ascii=False,
+                )
+            )
 
         codes = [c["code"] for c in candidates]
         state = _ensure_date_state(hub, target_date)
         ticks_map: dict[str, list[AuctionTick]] = state["ticks"]
-        first_min: dict[str, dict] = state["first_min"]
 
-        # 若正在 09:15–09:25 集合竞价，实时再抓一帧写进轨迹，保证打开页面即刻有最新盘口
         live_ticks_now: dict[str, AuctionTick] = {}
         raw_quotes: dict[str, dict] = {}
         if is_preopen_watch:
@@ -420,110 +444,195 @@ async def get_auction(hub: Hub) -> tuple[dict, bool]:
             if need_min:
                 await _fill_first_minute_amounts(hub, target_date, need_min, state)
 
-        # 统计同板块（申万一级 / 行业）候选共振家数
-        industry_counts: dict[str, int] = {}
-        for c in candidates:
-            ind = c.get("industry") or ""
-            if ind:
-                industry_counts[ind] = industry_counts.get(ind, 0) + 1
-
-        items: list[dict] = []
-        any_live_captured = False
-        for c in candidates:
-            code = c["code"]
-            q = raw_quotes.get(code) or {}
-            t_list = ticks_map.get(code) or []
-            fm = first_min.get(code) or {}
-            lt = live_ticks_now.get(code)
-
-            if is_preopen_watch:
-                open_price = None
-                prev_close = fnum(q.get("price")) or fnum(q.get("prev_close"))
-                live_price = None
-                live_pct = None
-                low_price = None
-                high_price = None
-                auction_amt = None
-            elif phase == "auction":
-                open_price = lt.price if lt else None
-                prev_close = lt.prev_close if lt else None
-                live_price = open_price
-                live_pct = ((open_price / prev_close - 1.0) * 100.0) if (open_price and prev_close and prev_close > 0) else None
-                low_price = None
-                high_price = None
-                auction_amt = None
-            else:
-                open_price = fnum(q.get("open")) or fnum(fm.get("price"))
-                prev_close = fnum(q.get("prev_close"))
-                live_price = fnum(q.get("price"))
-                live_pct = fnum(q.get("pct"))
-                low_price = fnum(q.get("low"))
-                high_price = fnum(q.get("high"))
-                auction_amt = fnum(fm.get("amount"))
-
-            float_mv = c.get("float_mv") or fnum(q.get("float_mv")) or (lt.float_mv if lt else None)
-            ind = c.get("industry") or ""
-            scored = score_auction_candidate(
-                code=code,
-                name=c["name"],
-                st=c["st"],
-                prev_kind=c["prev_kind"],
-                prev_boards=c["prev_boards"],
-                prev_board_label=c["prev_board_label"],
-                prev_reason=c["prev_reason"],
-                prev_amount=c.get("prev_amount"),
-                float_mv=float_mv,
-                open_price=open_price,
-                prev_close=prev_close,
-                live_price=live_price,
-                live_pct=live_pct,
-                low_price=low_price,
-                high_price=high_price,
-                auction_amount=auction_amt,
-                ticks=t_list,
-                board_resonance=industry_counts.get(ind, 1) if ind else 1,
-                march=march,
-                industry=ind,
-                board_id=c.get("board_id") or "",
-            )
-            if scored["live_captured"]:
-                any_live_captured = True
-            items.append(scored)
-
-        # 排序：可买且未否决优先 -> 竞价分降序 -> 竞价额降序；一字板与否决股沉底
-        items.sort(
-            key=lambda r: (
-                1 if (r["is_one_word"] or r["veto"]) else 0,
-                -(r["score"] if r["score"] is not None else -1.0),
-                -(r["auction_amount"] if r["auction_amount"] is not None else -1.0),
-            )
-        )
-
-        qualified_count = sum(1 for r in items if r["qualified"])
-        one_word_count = sum(1 for r in items if r["is_one_word"])
-
-        if is_preopen_watch:
-            note = f"盘前预备池（{prev_date} 涨停+炸板共 {len(items)} 只）：09:15 自动启动盘前 4 秒采样，实时计算撤单、斜率、爆量、资金量与未匹配承接。"
-        elif any_live_captured:
-            note = f"已录 {target_date} 盘前 09:15–09:25 实时轨迹（含 9:20 撤单、9:20–9:25 斜率与 9:24 未匹配净额）；全A「{march or '待定'}」建议买入线 ≥ {threshold:g} 分。"
-        else:
-            note = f"{target_date} 容器在 09:25 后启动，未录到盘前 9:15–9:25 逐秒轨迹；当前按 09:25 实际竞价额、爆量比、竞价换手、健康开盘区间与板块共振等比折算（全A「{march or '待定'}」线 ≥ {threshold:g} 分）。"
-
         return {
-            "trade_date": target_date,
+            "target_date": target_date,
             "prev_date": prev_date,
             "phase": phase,
             "march": march,
             "action": action,
             "threshold": threshold,
-            "live_captured": any_live_captured,
             "is_preopen_watch": is_preopen_watch,
-            "qualified_count": qualified_count,
-            "total_count": len(items),
-            "one_word_count": one_word_count,
-            "note": note,
-            "items": items,
-            "source": "东方财富 + 腾讯行情 + 同花顺涨停原因",
+            "candidates": candidates,
+            "raw_quotes": raw_quotes,
+            "live_ticks_now": live_ticks_now,
         }
 
-    return await hub.store.fetch("auction_picks", ttl, factory, stale=3600, prefer_stale=True)
+    try:
+        base, stale = await hub.store.fetch("auction_picks_base", ttl, base_factory, stale=3600, prefer_stale=True)
+    except _EmptyCandidates as exc:
+        meta = json.loads(str(exc))
+        return {
+            "trade_date": meta["target_date"],
+            "prev_date": meta["prev_date"],
+            "phase": meta["phase"],
+            "march": meta["march"],
+            "action": meta["action"],
+            "threshold": meta["threshold"],
+            "live_captured": False,
+            "is_preopen_watch": meta["is_preopen_watch"],
+            "qualified_count": 0,
+            "total_count": 0,
+            "one_word_count": 0,
+            "note": f"暂未拿到 {meta['prev_date']} 昨日涨停/炸板候选池，请稍后刷新重试。",
+            "items": [],
+            "theme_groups": [],
+            "themes_pending": False,
+            "source": "东方财富 + 腾讯行情 + 同花顺涨停原因",
+        }, False
+    target_date = base["target_date"]
+    prev_date = base["prev_date"]
+    march = base["march"]
+    action = base["action"]
+    threshold = base["threshold"]
+    is_preopen_watch = base["is_preopen_watch"]
+    candidates: list[dict] = base["candidates"]
+    raw_quotes: dict[str, dict] = base["raw_quotes"]
+    live_ticks_now: dict[str, AuctionTick] = base["live_ticks_now"]
+
+    codes = [c["code"] for c in candidates]
+    state = _ensure_date_state(hub, target_date)
+    ticks_map: dict[str, list[AuctionTick]] = state["ticks"]
+    first_min: dict[str, dict] = state["first_min"]
+
+    # 相似题材聚簇（放在 base cache 外部，确保后台 F10 概念补齐后 2 秒内立即可见）
+    theme_members, concept_catalog, themes_pending = await _load_limit_themes(hub, codes)
+    cluster_input = [
+        {
+            "code": c["code"],
+            "name": c["name"],
+            "reason": c.get("prev_reason") or "",
+            "boards": c.get("prev_boards") or 1,
+            "industry": c.get("industry") or "",
+            "sw1_name": c.get("industry") or "",
+        }
+        for c in candidates
+    ]
+    clustered_rows = cluster_limit_themes(cluster_input, theme_members, concept_catalog, pool_kind="zt")
+    theme_by_code = {
+        r["code"]: (str(r.get("theme_group") or OTHER_AUCTION_GROUP), str(r.get("theme_board_id") or ""))
+        for r in clustered_rows
+    }
+
+    # 统计同题材组 / 同行业候选共振家数（独立逻辑组按 1 家算，不虚增共振分）
+    industry_counts: dict[str, int] = {}
+    theme_group_counts: dict[str, int] = {}
+    for c in candidates:
+        ind = c.get("industry") or ""
+        if ind:
+            industry_counts[ind] = industry_counts.get(ind, 0) + 1
+        tg, _tbid = theme_by_code.get(c["code"], (OTHER_AUCTION_GROUP, ""))
+        if tg and tg != OTHER_AUCTION_GROUP:
+            theme_group_counts[tg] = theme_group_counts.get(tg, 0) + 1
+
+    items: list[dict] = []
+    any_live_captured = False
+    for c in candidates:
+        code = c["code"]
+        q = raw_quotes.get(code) or {}
+        t_list = ticks_map.get(code) or []
+        fm = first_min.get(code) or {}
+        lt = live_ticks_now.get(code)
+
+        if is_preopen_watch:
+            open_price = None
+            prev_close = fnum(q.get("price")) or fnum(q.get("prev_close"))
+            live_price = None
+            live_pct = None
+            low_price = None
+            high_price = None
+            auction_amt = None
+        elif base["phase"] == "auction":
+            open_price = lt.price if lt else None
+            prev_close = lt.prev_close if lt else None
+            live_price = open_price
+            live_pct = ((open_price / prev_close - 1.0) * 100.0) if (open_price and prev_close and prev_close > 0) else None
+            low_price = None
+            high_price = None
+            auction_amt = None
+        else:
+            open_price = fnum(q.get("open")) or fnum(fm.get("price"))
+            prev_close = fnum(q.get("prev_close"))
+            live_price = fnum(q.get("price"))
+            live_pct = fnum(q.get("pct"))
+            low_price = fnum(q.get("low"))
+            high_price = fnum(q.get("high"))
+            auction_amt = fnum(fm.get("amount"))
+
+        float_mv = c.get("float_mv") or fnum(q.get("float_mv")) or (lt.float_mv if lt else None)
+        ind = c.get("industry") or ""
+        tg, tbid = theme_by_code.get(code, (OTHER_AUCTION_GROUP, ""))
+        resonance = max(
+            theme_group_counts.get(tg, 1) if tg != OTHER_AUCTION_GROUP else 1,
+            industry_counts.get(ind, 1) if ind else 1,
+        )
+        scored = score_auction_candidate(
+            code=code,
+            name=c["name"],
+            st=c["st"],
+            prev_kind=c["prev_kind"],
+            prev_boards=c["prev_boards"],
+            prev_ct=c.get("prev_ct") or 0,
+            prev_board_label=c["prev_board_label"],
+            prev_reason=c["prev_reason"],
+            prev_amount=c.get("prev_amount"),
+            prev_turnover=c.get("prev_turnover"),
+            float_mv=float_mv,
+            open_price=open_price,
+            prev_close=prev_close,
+            live_price=live_price,
+            live_pct=live_pct,
+            low_price=low_price,
+            high_price=high_price,
+            auction_amount=auction_amt,
+            ticks=t_list,
+            board_resonance=resonance,
+            march=march,
+            industry=ind,
+            board_id=c.get("board_id") or "",
+            theme_group=tg,
+            theme_board_id=tbid,
+        )
+        if scored["live_captured"]:
+            any_live_captured = True
+        items.append(scored)
+
+    # 排序：可买且未否决优先 -> 竞价分降序 -> 竞价额降序；一字板与否决股沉底
+    items.sort(
+        key=lambda r: (
+            1 if (r["is_one_word"] or r["veto"]) else 0,
+            -(r["score"] if r["score"] is not None else -1.0),
+            -(r["auction_amount"] if r["auction_amount"] is not None else -1.0),
+        )
+    )
+
+    # 在每个相似概念共振组内按量化口径标注「龙头 / 中军 / 前排」并汇总
+    theme_groups = annotate_auction_roles(items)
+
+    qualified_count = sum(1 for r in items if r["qualified"])
+    one_word_count = sum(1 for r in items if r["is_one_word"])
+
+    if is_preopen_watch:
+        note = f"盘前预备池（{prev_date} 涨停+炸板共 {len(items)} 只）：09:15 自动启动盘前 4 秒采样，实时计算撤单、斜率、爆量、资金量与未匹配承接。"
+    elif any_live_captured:
+        note = f"已录 {target_date} 盘前 09:15–09:25 实时轨迹（含 9:20 撤单、9:20–9:25 斜率与 9:24 未匹配净额）；全A「{march or '待定'}」建议买入线 ≥ {threshold:g} 分。"
+    else:
+        note = f"{target_date} 容器在 09:25 后启动，未录到盘前 9:15–9:25 逐秒轨迹；当前按 09:25 实际竞价额、爆量比、竞价换手、健康开盘区间与题材共振等比折算（全A「{march or '待定'}」线 ≥ {threshold:g} 分）。"
+
+    return {
+        "trade_date": target_date,
+        "prev_date": prev_date,
+        "phase": base["phase"],
+        "march": march,
+        "action": action,
+        "threshold": threshold,
+        "live_captured": any_live_captured,
+        "is_preopen_watch": is_preopen_watch,
+        "qualified_count": qualified_count,
+        "total_count": len(items),
+        "one_word_count": one_word_count,
+        "note": note,
+        "items": items,
+        "theme_groups": theme_groups,
+        "themes_pending": themes_pending,
+        "source": "东方财富 + 腾讯行情 + 同花顺涨停原因/概念",
+    }, stale
