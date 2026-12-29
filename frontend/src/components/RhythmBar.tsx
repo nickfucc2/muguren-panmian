@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { api } from "../api"
 import { num, pct, toneClass } from "../format"
 import type { Rhythm, Session } from "../types"
@@ -21,10 +21,14 @@ function stepOn(step: (typeof STEPS)[number], data: Rhythm | null) {
   return data.new_high === step.high
 }
 
-export function RhythmBar({ session }: { session: Session | null }) {
+export function RhythmBar({ session, onRhythm }: { session: Session | null; onRhythm?: (rhythm: Rhythm) => void }) {
   const [data, setData] = useState<Rhythm | null>(null)
   const [error, setError] = useState("")
   const [open, setOpen] = useState(false)
+  const onRhythmRef = useRef(onRhythm)
+  useEffect(() => {
+    onRhythmRef.current = onRhythm
+  }, [onRhythm])
   const every = session?.polls.indices
   const phase = session?.phase
 
@@ -42,6 +46,7 @@ export function RhythmBar({ session }: { session: Session | null }) {
         if (dead) return
         setData(res.data)
         setError("")
+        onRhythmRef.current?.(res.data)
       } catch (err) {
         if (!dead) setError(err instanceof Error ? err.message : "节奏加载失败")
       }

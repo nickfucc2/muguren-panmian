@@ -7,7 +7,7 @@ import { SidePanel } from "./components/SidePanel"
 import { StockDrawer } from "./components/StockDrawer"
 import { StockTable } from "./components/StockTable"
 import { TopBar } from "./components/TopBar"
-import type { Board, Breadth, FlowPlateRow, GlobalQuote, Indices, SearchHit, Selection, Session, Spec, StockList, Turnover } from "./types"
+import type { Board, Breadth, FlowPlateRow, GlobalQuote, Indices, Rhythm, SearchHit, Selection, Session, Spec, StockList, Turnover } from "./types"
 import { loadWatchlist, saveWatchlist } from "./watchlist"
 
 function messageOf(err: unknown) {
@@ -45,8 +45,10 @@ export default function App() {
   // 搜索个股后，左侧申万一级列表要定位并高亮的行业。右侧仍停在这只股票所属的板块。
   const [locateIndustry, setLocateIndustry] = useState<string | null>(null)
   const [locateSeq, setLocateSeq] = useState(0)
+  const [rhythmMarch, setRhythmMarch] = useState<Rhythm["march"]>(null)
   const [strategyCount, setStrategyCount] = useState(0)
   const [previewAuthLost, setPreviewAuthLost] = useState(false)
+  const isMarch = rhythmMarch === "进军"
   const globalsRef = useRef<GlobalQuote[]>([])
   globalsRef.current = globals
   const stockDataRef = useRef<StockList | null>(null)
@@ -302,6 +304,27 @@ export default function App() {
       setErrors((prev) => ({ ...prev, stocks: "" }))
       return
     }
+    if (mode === "strategy" && !isMarch) {
+      setStrategyCount(0)
+      setStockData({
+        scope: "strategy",
+        node: null,
+        name: "策略选股",
+        industry_pct: null,
+        industry_note: null,
+        leader_code: null,
+        truncated: false,
+        slice_note: rhythmMarch
+          ? `当前全A为「${rhythmMarch}」，策略选股仅在「进军」状态触发，未发起请求。`
+          : "正在确认全A节奏状态，仅在「进军」状态发起策略选股请求。",
+        summary: { up: 0, down: 0, flat: 0, vs_open: null, limit_up: null, broken: null, limit_down: null, count: 0 },
+        items: [],
+        source: "",
+      })
+      setStockLoading(false)
+      setErrors((prev) => ({ ...prev, stocks: "" }))
+      return
+    }
     let dead = false
     let timer = 0
     // 切板块时进入加载态，不沿用上一板块表，避免“闪一下旧数据”。
@@ -353,11 +376,15 @@ export default function App() {
       dead = true
       window.clearTimeout(timer)
     }
-  }, [mode, boardId, marketNode, watchKey, stockEvery, phase])
+  }, [mode, boardId, marketNode, watchKey, stockEvery, phase, isMarch, rhythmMarch])
 
-  // 策略选股角标：即使不在该页也刷新数量，未命中显示 0
+  // 策略选股角标：仅在全A「进军」状态刷新数量，非进军直接归零不发请求
   useEffect(() => {
-    if (!stockEvery) return
+    if (!isMarch) {
+      setStrategyCount(0)
+      return
+    }
+    if (!stockEvery || mode === "strategy") return
     let dead = false
     let timer = 0
     const run = async () => {
@@ -378,7 +405,7 @@ export default function App() {
       dead = true
       window.clearTimeout(timer)
     }
-  }, [stockEvery, phase])
+  }, [stockEvery, phase, isMarch, mode])
 
   useEffect(() => {
     const text = query.trim()
@@ -564,7 +591,7 @@ export default function App() {
           breadth={breadth}
           breadthError={errors.breadth}
         />
-        <RhythmBar session={session} />
+        <RhythmBar session={session} onRhythm={(r) => setRhythmMarch(r.march)} />
         <div className="mt-1 grid min-w-0 grid-cols-1 gap-1.5 xl:h-[calc(100vh-9.15rem)] xl:grid-cols-[minmax(400px,0.82fr)_minmax(0,1.28fr)] xl:[grid-template-rows:minmax(0,0.92fr)_minmax(0,1.08fr)]">
           <div className="order-1 flex h-[38svh] min-h-[240px] min-w-0 flex-col xl:col-start-1 xl:row-start-1 xl:h-full xl:min-h-0">
           <BoardTable
