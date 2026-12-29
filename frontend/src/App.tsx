@@ -311,14 +311,14 @@ export default function App() {
       setStockData({
         scope: "strategy",
         node: null,
-        name: "策略选股",
+        name: "进军半路",
         industry_pct: null,
         industry_note: null,
         leader_code: null,
         truncated: false,
         slice_note: rhythmMarch
-          ? `当前全A为「${rhythmMarch}」，策略选股仅在「进军」状态触发，未发起请求。`
-          : "正在确认全A节奏状态，仅在「进军」状态发起策略选股请求。",
+          ? `当前全A为「${rhythmMarch}」，进军半路仅在「进军」状态触发，未发起请求。`
+          : "正在确认全A节奏状态，仅在「进军」状态发起进军半路请求。",
         summary: { up: 0, down: 0, flat: 0, vs_open: null, limit_up: null, broken: null, limit_down: null, count: 0 },
         items: [],
         source: "",
@@ -380,7 +380,7 @@ export default function App() {
     }
   }, [mode, boardId, marketNode, watchKey, stockEvery, phase, isMarch, rhythmMarch])
 
-  // 策略选股角标：仅在全A「进军」状态刷新数量，非进军直接归零不发请求
+  // 进军半路角标：仅在全A「进军」状态刷新数量，非进军直接归零不发请求
   useEffect(() => {
     if (!isMarch) {
       setStrategyCount(0)
@@ -668,7 +668,7 @@ export default function App() {
             mode === "market"
               ? visibleStocks?.name || "全市场"
               : mode === "strategy"
-                ? visibleStocks?.name || "策略选股"
+                ? visibleStocks?.name || "进军半路"
               : mode === "watch"
                 ? "自选"
               : stocksPending

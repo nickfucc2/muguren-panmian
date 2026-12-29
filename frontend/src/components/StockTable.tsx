@@ -298,7 +298,7 @@ export function StockTable({
               ["board", "板块成分"],
               ["market", "全市场"],
               ["watch", `自选 ${stars.length}`],
-              ["strategy", `策略选股 ${strategyCount}`],
+              ["strategy", `进军半路 ${strategyCount}`],
             ] as const).map(([id, label]) => (
               <button
                 key={id}
@@ -312,7 +312,7 @@ export function StockTable({
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[13px]">
             <span className="font-medium text-paper">
-              {mode === "watch" ? "自选" : mode === "strategy" ? "策略选股" : boardName || "个股"}
+              {mode === "watch" ? "自选" : mode === "strategy" ? "进军半路" : boardName || "个股"}
             </span>
             {summary && (
               <span className="num text-[11.5px] text-muted">

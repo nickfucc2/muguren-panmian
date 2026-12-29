@@ -90,7 +90,7 @@ def test_attach_stock_themes_picks_highest_concept_and_tracks_pending():
 def test_theme_board_context_skips_market_strategy_sw3_and_bare_watchlist():
     catalog = [{"id": "ths_306750", "name": "超级品牌", "pct": 1.0}]
     assert theme_board_context("market", "hs_a", "沪深A股", catalog) is None
-    assert theme_board_context("strategy", "strategy", "策略选股", catalog) is None
+    assert theme_board_context("strategy", "strategy", "进军半路", catalog) is None
     assert theme_board_context("codes", "", "自选", catalog) is None
     assert theme_board_context("codes", "sw3_850101", "自选", catalog, {"name": "白酒Ⅲ"}) is None
     assert theme_board_context("board", "sw1_340000", "食品饮料", catalog) == {

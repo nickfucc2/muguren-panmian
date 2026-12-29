@@ -1876,7 +1876,7 @@ async def _concept_catalog(hub: Hub) -> list[dict]:
 
 
 def theme_board_context(scope: str, node: str | None, listed_name: str | None, catalog: list[dict], meta: dict | None = None) -> dict | None:
-    """当前左侧申万或概念板块。全市场、策略选股、没选板块的自选没有这个上下文。"""
+    """当前左侧申万或概念板块。全市场、进军半路、没选板块的自选没有这个上下文。"""
     if scope not in {"board", "codes"}:
         return None
     node = str(node or "")
@@ -3799,7 +3799,7 @@ async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
         empty = {
             "scope": "strategy",
             "node": "strategy",
-            "name": "策略选股",
+            "name": "进军半路",
             "industry_pct": None,
             "industry_note": None,
             "leader_code": None,
@@ -3820,7 +3820,7 @@ async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
             rhythm, _rhythm_stale = await get_rhythm(hub)
         except UpstreamError:
             empty["slice_note"] = (
-                "全A节奏暂时拿不到，策略选股暂停。"
+                "全A节奏暂时拿不到，进军半路暂停。"
                 f"条件：进军 + 申万一级涨停≥{STRATEGY_MIN_BOARD_ZT}且有梯队 + 适配度≥{STRATEGY_SCORE_MIN:g} + 涨幅{STRATEGY_PCT_LO:g}%~{STRATEGY_PCT_HI:g}%。"
             )
             empty["strategy"]["reason"] = "节奏不可用"
@@ -3840,7 +3840,7 @@ async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
         try:
             boards_payload, _boards_stale = await get_boards(hub, "industry")
         except UpstreamError:
-            empty["slice_note"] = "申万一级暂时拿不到，策略选股暂停。"
+            empty["slice_note"] = "申万一级暂时拿不到，进军半路暂停。"
             empty["strategy"]["reason"] = "板块不可用"
             empty["strategy"]["active"] = True
             return empty
@@ -3848,7 +3848,7 @@ async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
         try:
             limits, _limits_stale = await get_limits(hub)
         except UpstreamError:
-            empty["slice_note"] = "涨停池暂时拿不到，策略选股暂停。"
+            empty["slice_note"] = "涨停池暂时拿不到，进军半路暂停。"
             empty["strategy"]["reason"] = "涨停池不可用"
             empty["strategy"]["active"] = True
             return empty
@@ -3951,7 +3951,7 @@ async def get_strategy_picks(hub: Hub) -> tuple[dict, bool]:
         return {
             "scope": "strategy",
             "node": "strategy",
-            "name": "策略选股",
+            "name": "进军半路",
             "industry_pct": None,
             "industry_note": "按各股所属合格申万一级比较",
             "leader_code": None,
