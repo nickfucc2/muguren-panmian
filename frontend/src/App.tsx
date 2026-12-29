@@ -146,9 +146,11 @@ export default function App() {
     if (!heavyEvery) return
     let dead = false
     let timer = 0
+    // 美股在 A 股盘中休市不动，亚太低频参考即可：首屏稍晚拉取避免抢占核心通道，后续每 5 分钟刷新一次。
+    const globalEveryMs = Math.max(heavyEvery, 300) * 1000
     const run = async () => {
       if (document.hidden) {
-        timer = window.setTimeout(run, 1500)
+        timer = window.setTimeout(run, 5000)
         return
       }
       try {
@@ -163,9 +165,9 @@ export default function App() {
           setErrors((prev) => ({ ...prev, global: `外围指数暂不可用：${messageOf(err)}` }))
         }
       }
-      if (!dead) timer = window.setTimeout(run, heavyEvery * 1000)
+      if (!dead) timer = window.setTimeout(run, globalEveryMs)
     }
-    run()
+    timer = window.setTimeout(run, globalsRef.current.length ? globalEveryMs : 1200)
     return () => {
       dead = true
       window.clearTimeout(timer)

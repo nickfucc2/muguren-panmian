@@ -664,15 +664,15 @@ async def get_global(hub: Hub) -> tuple[dict, bool]:
                 return _label_global_snap(snap)
             raise
 
-    # 外围多为隔夜价，失败时优先吐旧照，避免顶栏反复 502。
+    # 外围里美股在 A 股盘中休市不动、亚太按低频参考即可，缓存至少 5 分钟，失败时优先吐旧照。
     try:
         return await hub.store.fetch(
             "global",
-            ttl_for("heavy", info),
+            max(ttl_for("heavy", info), 300),
             factory,
             stale=stale_window,
             prefer_stale=True,
-            fail_cooldown=30,
+            fail_cooldown=60,
         )
     except UpstreamError:
         snap = _read_global_snap()
