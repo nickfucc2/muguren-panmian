@@ -485,3 +485,51 @@ def test_missing_history_stays_blank_not_zero():
     assert rows[0]["persist_5"] != 0
     assert rows[1]["ret_5"] is not None
     assert rows[1]["ret_5_rank"] is not None
+
+
+def test_lunch_and_intraday_minor_lag_still_matches_same_minute():
+    from app.pulse import has_prior_minute_window
+
+    minutes = []
+    for date in ("20261214", "20261215", "20261216", "20261217", "20261218"):
+        minutes.extend([
+            _minute(date, "0930", 10.0),
+            _minute(date, "1124", 40.0),
+            _minute(date, "1130", 50.0),
+            _minute(date, "1500", 100.0),
+        ])
+    minutes.extend([
+        _minute("20261221", "0930", 20.0),
+        _minute("20261221", "1124", 80.0),
+    ])
+    series = _series("801010", [], minutes)
+    assert has_prior_minute_window(series, "20261221") is True
+    # 午休 11:30 时上游分时晚 6 分钟停在 11:24，仍严格按 11:24 同一分钟口径算 (20+80)/(10+40)=2.0。
+    assert amount_ratio(series, trade_date="20261221", cutoff="1130", phase="lunch") == 2.0
+    # 若停在 11:10（晚 20 分钟），超过容差仍返回 None。
+    stale = _series("801010", [], [b for b in minutes if not (b.date == "20261221" and b.hhmm == "1124")] + [_minute("20261221", "1110", 80.0)])
+    assert amount_ratio(stale, trade_date="20261221", cutoff="1130", phase="lunch") is None
+
+
+def test_stale_daily_year_does_not_poison_minute_amount_ratio():
+    # 日线停在 2025 年，分钟线已有 2026 年最近 6 个交易日，仍应正确算出 5 日额比。
+    stale_daily = [DailyBar(f"2025120{i}", 10.0, 100.0) for i in range(1, 8)]
+    minutes = []
+    for date in ("20261214", "20261215", "20261216", "20261217", "20261218"):
+        minutes.extend(_clock_day(date, 10.0, 100.0))
+    minutes.extend([
+        _minute("20261221", "0930", 30.0),
+        _minute("20261221", "1000", 30.0),
+        _minute("20261221", "1030", 120.0),
+    ])
+    series = Series("801010", "农林牧渔", stale_daily, minutes)
+    assert amount_ratio(series, trade_date="20261221", cutoff="1030", phase="morning") == 180 / 120
+
+
+def test_single_board_amt_ratio_scores_without_full_cohort():
+    # 单板块已有数据时 score_boards 立刻写入 amt_ratio，不必等 24 个行业全齐。
+    series = _completed_series()
+    rows = [{"id": "sw1_801010", "name": "农林牧渔"}, {"id": "sw1_801030", "name": "基础化工"}]
+    score_boards(rows, {"sw1_801010": series}, kind="industry", trade_date="20261221", cutoff="1500", phase="closed")
+    assert rows[0]["amt_ratio"] == 240 / 220
+    assert rows[1]["amt_ratio"] is None

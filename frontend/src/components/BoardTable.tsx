@@ -2,16 +2,8 @@ import { useEffect, useRef } from "react"
 import type { Board } from "../types"
 import { num, pct, toneClass } from "../format"
 
-const PERSIST_TITLE =
-  "近 5 个交易日（含今天）里，指数涨幅排进全市场同类前 10 名的天数。行业只在申万一级里排名，概念只在概念里排名。第 10 名并列时，并列的都算进入前 10。今天用截至当前的指数涨幅。还没有今天的行情时，用最近 5 个已完成交易日。申万一级用同花顺上的申万行业指数，不是左侧「均涨幅」的成分简单平均。概念用同花顺概念指数。缺日线时显示 —。"
-
-const RET_TITLE =
-  "近 5 个交易日指数涨幅在同类板块中的实时名次。名次 1 是近 5 日涨幅最高。行业只在申万一级里排，概念只在概念里排。窗口含今天，今天用截至当前的指数涨幅，盘中随报价刷新。悬停给出近 5 日涨幅。还没有今天的行情时，用最近 5 个已完成交易日。缺数据时显示 —。"
-
 const AMT_TITLE =
-  "今日截至当前这一分钟的指数成交额，除以前 5 个交易日同一分钟的平均成交额。盘中按同花顺 1 分钟线从开盘累加。收盘后这一分钟是 15:00，累加后等于全天；这时如果分钟线缺失，改用日线成交额，因为收盘后全天就是同一时刻。盘中没有分钟线时显示 —，不用前 5 日全天均额代替。"
-
-const LEVEL2_PULSE_TITLE = "申万二级没有核对过的同花顺指数代码，这三列留空，不用别的行业分类代替。"
+  "今日截至当前这一分钟的指数成交额，除以前 5 个交易日同一分钟的平均成交额。盘中按同花顺 1 分钟线从开盘累加；收盘后这一分钟是 15:00，等于全天，分钟线缺失时改用日线成交额。盘中取不到同一分钟数据时显示 —，不用前 5 日全天均额代替。"
 
 function cell(value: number | null | undefined, digits = 0) {
   if (value == null) return "—"
@@ -23,23 +15,8 @@ function ratioText(value: number | null | undefined) {
   return value.toFixed(2)
 }
 
-function persistTitle(item: Board, drill: boolean) {
-  if (drill) return LEVEL2_PULSE_TITLE
-  if (item.persist_5 == null) return "没有足够的日线，不算 0"
-  return `近 5 个交易日里 ${item.persist_5} 天涨幅进入同类前 10 名`
-}
-
-function retTitle(item: Board, drill: boolean) {
-  if (drill) return LEVEL2_PULSE_TITLE
-  if (item.ret_5_rank == null) return "没有足够的日线"
-  const total = item.ret_5_total == null ? "" : ` / ${item.ret_5_total}`
-  const ret = item.ret_5 == null ? "" : `，近 5 日涨幅 ${pct(item.ret_5)}`
-  return `同类排名第 ${item.ret_5_rank}${total}${ret}`
-}
-
-function amtTitle(item: Board, drill: boolean) {
-  if (drill) return LEVEL2_PULSE_TITLE
-  if (item.amt_ratio == null) return "没有同一分钟的历史成交额"
+function amtTitle(item: Board) {
+  if (item.amt_ratio == null) return "暂无同一分钟历史成交额"
   return `今日截至当前这一分钟的成交额，是前 5 个交易日同一分钟平均成交额的 ${item.amt_ratio.toFixed(2)} 倍`
 }
 
@@ -92,7 +69,7 @@ export function BoardTable({
   }, [locateId, locateSeq, items, drillParent])
   const highlightId = selectedId ?? (drillParent ? null : locateId)
   const showPulse = !drillParent
-  const colSpan = showPulse ? 8 : 5
+  const colSpan = showPulse ? 6 : 5
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-md border border-line bg-panel">
@@ -120,7 +97,7 @@ export function BoardTable({
               drillParent
                 ? `申万二级 · ${drillParent}`
                 : kind === "concept"
-                  ? "涨跌家数来自同花顺概念指数；领涨与涨停抽样只补涨幅靠前一批"
+                  ? "涨跌家数来自同花顺概念指数；领涨、涨停抽样与 5 日额比优先覆盖涨幅靠前的主线批次"
                   : "行业榜是申万2021一级，点「二级」看更细的行业"
             }
           >
@@ -140,11 +117,7 @@ export function BoardTable({
                 <th className="whitespace-nowrap text-right font-normal" title="涨停 / 炸板 / 跌停家数">停/炸/跌</th>
                 <th className="whitespace-nowrap font-normal">领涨</th>
                 {showPulse && (
-                  <>
-                    <th className="pulse-col font-normal" title={PERSIST_TITLE}>5日持续性</th>
-                    <th className="pulse-col font-normal" title={RET_TITLE}>5日涨幅排名</th>
-                    <th className="pulse-col font-normal" title={AMT_TITLE}>5日额比</th>
-                  </>
+                  <th className="pulse-col font-normal" title={AMT_TITLE}>5日额比</th>
                 )}
               </tr>
             </thead>
@@ -166,7 +139,7 @@ export function BoardTable({
                   >
                     <td className="whitespace-nowrap">
                       <div className="flex items-center gap-1">
-                        <span className="max-w-[5.25rem] truncate">{item.name}</span>
+                        <span className="max-w-[7.5rem] truncate">{item.name}</span>
                         {kind === "industry" && !drillParent && (
                           <button
                             type="button"
@@ -203,17 +176,13 @@ export function BoardTable({
                       <span className={item.limit_down ? "text-down" : "text-muted/70"}>{cell(item.limit_down)}</span>
                     </td>
                     <td className="whitespace-nowrap leading-4">
-                      <div className="max-w-[4.5rem] truncate text-[11.5px] text-paper">{item.leader_name || "—"}</div>
+                      <div className="max-w-[5.75rem] truncate text-[11.5px] text-paper">{item.leader_name || "—"}</div>
                       <div className={`num text-[10.5px] ${toneClass(item.leader_pct)}`}>
                         {item.leader_pct == null ? "—" : pct(item.leader_pct)}
                       </div>
                     </td>
                     {showPulse && (
-                      <>
-                        <td className="pulse-col num" title={persistTitle(item, false)}>{item.persist_5 == null ? "—" : item.persist_5}</td>
-                        <td className="pulse-col num" title={retTitle(item, false)}>{item.ret_5_rank == null ? "—" : item.ret_5_rank}</td>
-                        <td className={`pulse-col num ${toneClass(item.amt_ratio == null ? null : item.amt_ratio - 1)}`} title={amtTitle(item, false)}>{ratioText(item.amt_ratio)}</td>
-                      </>
+                      <td className={`pulse-col num ${toneClass(item.amt_ratio == null ? null : item.amt_ratio - 1)}`} title={amtTitle(item)}>{ratioText(item.amt_ratio)}</td>
                     )}
                   </tr>
                 )

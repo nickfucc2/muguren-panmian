@@ -60,8 +60,8 @@ MIN_UNIVERSE = {"industry": 24, "concept": 40}
 OPEN_HHMM = "0935"
 CLOSE_HHMM = "1500"
 LUNCH_HHMM = "1130"
-# 连续竞价里分钟线可以晚 2 分钟。再早就不是当前时刻。
-LIVE_SLACK_MINUTES = 2
+# 连续竞价与午休快照里分钟线偶发晚几分钟，仍严格按同一分钟对齐比较。
+LIVE_SLACK_MINUTES = 10
 
 
 @dataclass(frozen=True)
@@ -537,10 +537,10 @@ def _effective_cutoff(bars: list[MinuteBar], cutoff: str, phase: str) -> str | N
     last = max(stamps)
     if last >= cutoff:
         return cutoff
-    # 收盘口径必须走到 15:00。盘中半截分钟线不能当成已完成交易日的收盘值。
+    # 收盘口径必须走到 15:00。盘中/午休允许分钟线晚几分钟，仍严格按同一分钟对齐比较。
     if (
-        phase in {"morning", "afternoon"}
-        and cutoff not in {CLOSE_HHMM, LUNCH_HHMM}
+        phase in {"morning", "afternoon", "lunch"}
+        and cutoff != CLOSE_HHMM
         and last >= _shift_hhmm(cutoff, -LIVE_SLACK_MINUTES)
     ):
         return last
@@ -549,12 +549,26 @@ def _effective_cutoff(bars: list[MinuteBar], cutoff: str, phase: str) -> str | N
 
 def _prior_trade_dates(series: Series, trade_date: str) -> list[str]:
     daily_dates = [bar.date for bar in series.daily if bar.date < trade_date]
-    if len(daily_dates) >= WINDOW:
-        return daily_dates[-WINDOW:]
     minute_dates = sorted({bar.date for bar in series.minutes if bar.date < trade_date})
+    if len(daily_dates) >= WINDOW:
+        candidate = daily_dates[-WINDOW:]
+        # 若日线停在旧年份而分钟线已有最近 5 个交易日，改用分钟线日期，避免旧日线污染同一分钟查询。
+        if not minute_dates or all(date in minute_dates for date in candidate):
+            return candidate
     if len(minute_dates) >= WINDOW:
         return minute_dates[-WINDOW:]
+    if len(daily_dates) >= WINDOW:
+        return daily_dates[-WINDOW:]
     return []
+
+
+def has_prior_minute_window(series: Series, trade_date: str) -> bool:
+    """历史分钟线是否已覆盖前 5 个交易日。覆盖后盘中只需补当天分时，不必反复拉 last1600。"""
+    grouped = _minutes_by_date(series.minutes)
+    prior_dates = _prior_trade_dates(series, trade_date)
+    if len(prior_dates) < WINDOW:
+        return False
+    return all(_day_covers(grouped.get(date) or [], "1455") for date in prior_dates)
 
 
 def minutes_cover_asof(series: Series, trade_date: str, cutoff: str, phase: str) -> bool:
