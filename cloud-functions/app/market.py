@@ -4627,19 +4627,30 @@ HOT_LIMIT = 15
 
 
 async def _hot_eastmoney(hub: Hub, limit: int = HOT_LIMIT) -> dict:
-    payload = await _json_post(
-        hub,
-        "https://emappdata.eastmoney.com/stockrank/getAllCurrentList",
-        {
-            "appId": "appId01",
-            "globalId": "786e4c21-70dc-435a-93bb-38",
-            "marketType": "",
-            "pageNo": 1,
-            "pageSize": limit,
-        },
-        4.5,
-        "东财人气榜",
-    )
+    last: UpstreamError | None = None
+    payload = None
+    for attempt in range(2):
+        try:
+            payload = await _json_post(
+                hub,
+                "https://emappdata.eastmoney.com/stockrank/getAllCurrentList",
+                {
+                    "appId": "appId01",
+                    "globalId": "786e4c21-70dc-435a-93bb-38",
+                    "marketType": "",
+                    "pageNo": 1,
+                    "pageSize": limit,
+                },
+                6.5,
+                "东财人气榜",
+            )
+            break
+        except UpstreamError as exc:
+            last = exc
+            if attempt == 0:
+                await asyncio.sleep(0.25)
+    if payload is None:
+        raise last or UpstreamError("东财人气榜", "上游暂时没有返回")
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not rows:
         raise UpstreamError("东财人气榜", "人气榜是空的")
@@ -4742,19 +4753,30 @@ async def _hot_ths_web(hub: Hub, limit: int = HOT_LIMIT) -> dict:
 
 async def _hot_guba(hub: Hub, limit: int = HOT_LIMIT) -> dict:
     """股吧热股：东财股吧人气飙升榜（与人气榜同站，按热度较昨日上升排序）。"""
-    payload = await _json_post(
-        hub,
-        "https://emappdata.eastmoney.com/stockrank/getAllHisRcList",
-        {
-            "appId": "appId01",
-            "globalId": "786e4c21-70dc-435a-93bb-38",
-            "marketType": "",
-            "pageNo": 1,
-            "pageSize": limit,
-        },
-        4.5,
-        "股吧热股",
-    )
+    last: UpstreamError | None = None
+    payload = None
+    for attempt in range(2):
+        try:
+            payload = await _json_post(
+                hub,
+                "https://emappdata.eastmoney.com/stockrank/getAllHisRcList",
+                {
+                    "appId": "appId01",
+                    "globalId": "786e4c21-70dc-435a-93bb-38",
+                    "marketType": "",
+                    "pageNo": 1,
+                    "pageSize": limit,
+                },
+                6.5,
+                "股吧热股",
+            )
+            break
+        except UpstreamError as exc:
+            last = exc
+            if attempt == 0:
+                await asyncio.sleep(0.25)
+    if payload is None:
+        raise last or UpstreamError("股吧热股", "上游暂时没有返回")
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list) or not rows:
         raise UpstreamError("股吧热股", "股吧飙升榜是空的")
@@ -5085,7 +5107,7 @@ async def _cached_hot_source(hub: Hub, column_id: str, loader, info: dict) -> di
         factory,
         stale=1800,
         prefer_stale=True,
-        fail_cooldown=10,
+        fail_cooldown=5,
     )
     return data
 
@@ -5175,8 +5197,17 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
             "node": preferred or None,
         }
 
+    full_key = f"{cache_key}:v3"
     ttl = 30 if info["active"] else ttl_for("heavy", info)
-    data, stale = await hub.store.fetch(f"{cache_key}:v3", ttl, factory, stale=600, prefer_stale=True)
+    data, stale = await hub.store.fetch(full_key, ttl, factory, stale=600, prefer_stale=True)
+    # 若某一家上游偶发缺列，不要把残缺结果锁在 30s~300s 缓存里，5 秒后自动重试补齐
+    if any(not (col.get("items") or []) for col in (data.get("columns") or [])):
+        cached = hub.store._data.get(full_key)
+        if cached is not None:
+            val, fresh_until, stale_until = cached
+            cap = time.monotonic() + 5.0
+            if fresh_until > cap:
+                hub.store._data[full_key] = (val, cap, stale_until)
     try:
         data = await attach_hot_notes(hub, data)
     except Exception:

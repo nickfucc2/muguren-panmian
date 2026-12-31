@@ -428,6 +428,7 @@ export function SidePanel({
     if (!heavy || tab !== "热榜") return
     let dead = false
     let timer = 0
+    let emptyRetries = 0
     const run = async () => {
       if (document.hidden) {
         timer = window.setTimeout(run, 1500)
@@ -438,7 +439,18 @@ export function SidePanel({
         if (dead) return
         setHot(res.data)
         setHotError("")
-        if (!dead) timer = window.setTimeout(run, res.data.notes_pending ? 1200 : heavy * 1000)
+        const hasEmptyCol = (res.data.columns || []).some((col) => !(col.items || []).length)
+        if (res.data.notes_pending) {
+          timer = window.setTimeout(run, 1200)
+          return
+        }
+        if (hasEmptyCol && emptyRetries < 4) {
+          emptyRetries += 1
+          timer = window.setTimeout(run, 3500)
+          return
+        }
+        emptyRetries = 0
+        if (!dead) timer = window.setTimeout(run, heavy * 1000)
         return
       } catch (err) {
         if (!dead) setHotError(err instanceof Error ? err.message : "热榜加载失败")
