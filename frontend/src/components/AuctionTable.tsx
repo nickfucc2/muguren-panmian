@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useState } from "react"
 import { amount, pct, toneClass } from "../format"
-import type { AuctionList, AuctionRole, AuctionRow, AuctionThemeGroup, AuctionThemeMember } from "../types"
+import type { AuctionList, AuctionRole, AuctionRow, AuctionThemeGroup } from "../types"
 
 type RightMode = "board" | "market" | "watch" | "strategy" | "auction"
 type SortKey = "score" | "open_pct" | "pct" | "auction_amount" | "vol_ratio" | "auction_turnover" | "unmatched_net"
@@ -209,37 +209,6 @@ export function AuctionTable({
     () => (list?.theme_groups || []).filter((g) => g.name !== "其他（独立逻辑）" && g.count >= 2).length,
     [list?.theme_groups],
   )
-
-  function renderRoleSummaryChips(
-    role: AuctionRole,
-    members: AuctionThemeMember[],
-    visibleSet: Set<string>,
-  ) {
-    const shown = members.filter((m) => visibleSet.has(m.code))
-    if (!shown.length) return null
-    return (
-      <span className="inline-flex flex-wrap items-center gap-1">
-        <span className={`rounded px-1 py-px text-[10px] leading-tight ${roleBadgeClass(role)}`}>{role}</span>
-        {shown.map((m) => (
-          <button
-            key={m.code}
-            type="button"
-            className="rounded bg-panel-2/80 px-1 py-px text-[11px] text-paper hover:bg-panel-2 hover:text-gold"
-            title={m.role_reason || `${m.name}（${m.prev_board_label}）`}
-            onClick={(event) => {
-              event.stopPropagation()
-              onOpen(m.code, m.name)
-            }}
-          >
-            {m.name}
-            {role === "龙头" && m.prev_board_label ? (
-              <span className="ml-0.5 text-[10px] text-up/90">{m.prev_board_label}</span>
-            ) : null}
-          </button>
-        ))}
-      </span>
-    )
-  }
 
   function renderRow(row: AuctionRow) {
     const starred = stars.includes(row.code)
@@ -516,9 +485,7 @@ export function AuctionTable({
               {viewMode === "theme"
                 ? groupedBlocks.map(({ group, rows: groupRows }) => {
                     const isCollapsed = Boolean(collapsed[group.name])
-                    const visibleSet = new Set(groupRows.map((r) => r.code))
                     const qualInGroup = groupRows.filter((r) => r.qualified).length
-                    const isOther = group.name === "其他（独立逻辑）"
                     return (
                       <Fragment key={group.name}>
                         <tr
@@ -550,13 +517,6 @@ export function AuctionTable({
                                 >
                                   看板块
                                 </button>
-                              )}
-                              {!isOther && (
-                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                                  {renderRoleSummaryChips("龙头", group.leaders, visibleSet)}
-                                  {renderRoleSummaryChips("中军", group.core_army, visibleSet)}
-                                  {renderRoleSummaryChips("前排", group.frontline, visibleSet)}
-                                </div>
                               )}
                             </div>
                           </td>
