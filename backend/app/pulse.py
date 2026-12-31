@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -64,19 +65,30 @@ LUNCH_HHMM = "1130"
 LIVE_SLACK_MINUTES = 10
 
 
-@dataclass(frozen=True)
+def _intern_text(value: str) -> str:
+    return sys.intern(value) if isinstance(value, str) else value
+
+
+@dataclass(frozen=True, slots=True)
 class DailyBar:
     date: str
     close: float
     amount: float
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "date", _intern_text(self.date))
 
-@dataclass(frozen=True)
+
+@dataclass(frozen=True, slots=True)
 class MinuteBar:
     date: str
     hhmm: str
     close: float
     amount: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "date", _intern_text(self.date))
+        object.__setattr__(self, "hhmm", _intern_text(self.hhmm))
 
 
 @dataclass

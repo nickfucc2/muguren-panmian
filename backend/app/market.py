@@ -4462,6 +4462,7 @@ async def warm_loop(hub: Hub) -> None:
     while not hub._warm_stop.is_set():
         info = session_info()
         try:
+            hub.store.sweep_expired()
             await asyncio.gather(
                 get_indices(hub),
                 get_rhythm(hub),

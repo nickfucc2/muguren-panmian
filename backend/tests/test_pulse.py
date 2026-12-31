@@ -36,6 +36,50 @@ def _series(code: str, closes: list[tuple[str, float]], minutes: list[MinuteBar]
     )
 
 
+def test_bars_use_slots_and_share_repeated_time_strings():
+    date_a = "".join(["2026", "1221"])
+    date_b = "".join(["2026", "1221"])
+    hhmm_a = "".join(["09", "30"])
+    hhmm_b = "".join(["09", "30"])
+    assert date_a is not date_b
+    assert hhmm_a is not hhmm_b
+
+    daily_a = DailyBar(date_a, 10.0, 100.0)
+    daily_b = DailyBar(date_b, 11.0, 120.0)
+    minute_a = MinuteBar(date_a, hhmm_a, 10.0, 20.0)
+    minute_b = MinuteBar(date_b, hhmm_b, 10.5, 30.0)
+
+    assert daily_a.date == "20261221"
+    assert daily_a.close == 10.0
+    assert daily_a.amount == 100.0
+    assert minute_a.date == "20261221"
+    assert minute_a.hhmm == "0930"
+    assert minute_a.close == 10.0
+    assert minute_a.amount == 20.0
+    assert daily_a == DailyBar("20261221", 10.0, 100.0)
+    assert minute_a == MinuteBar("20261221", "0930", 10.0, 20.0)
+    assert daily_a.date is daily_b.date is minute_a.date is minute_b.date
+    assert minute_a.hhmm is minute_b.hhmm
+    assert not hasattr(daily_a, "__dict__")
+    assert not hasattr(minute_a, "__dict__")
+
+    parsed_daily = parse_daily(
+        'quotebridge({"name":"农林牧渔","data":"'
+        "20261221,1,2,1,2503.099,10,18589893000.000,1,,,0"
+        '"})'
+    )
+    parsed_minutes = parse_minutes(
+        'quotebridge({"name":"农林牧渔","data":"'
+        "202612210930,10,10,10,10,1,40.0,0,,,0"
+        '"})'
+    )
+    assert parsed_daily[0].date is daily_a.date
+    assert parsed_minutes[0].date is daily_a.date
+    assert parsed_minutes[0].hhmm is minute_a.hhmm
+    assert parsed_daily[0].close == 2503.099
+    assert parsed_minutes[0].amount == 40.0
+
+
 def test_parse_daily_and_minute_use_close_and_amount():
     daily = (
         'quotebridge({"name":"农林牧渔","data":"'
