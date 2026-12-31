@@ -75,6 +75,7 @@ export interface Breadth {
   broken: number | null
   limit_down: number | null
   broken_rate: number | null
+  seal_rate?: number | null
   quote_date: string | null
   errors: string[]
   note: string

@@ -13,7 +13,14 @@ export function BreadthBar({ data, error }: { data: Breadth | null; error: strin
     ["涨停", data?.limit_up],
     ["炸板", data?.broken],
     ["跌停", data?.limit_down],
-    ["炸板率", data?.broken_rate == null ? null : `${data.broken_rate.toFixed(1)}%`],
+    [
+      "封板率",
+      data?.seal_rate != null
+        ? `${data.seal_rate.toFixed(1)}%`
+        : data?.broken_rate != null
+          ? `${(100 - data.broken_rate).toFixed(1)}%`
+          : null,
+    ],
   ] as const
   return (
     <section className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-0.5 rounded-md border border-line bg-panel px-2 py-1" title={data?.note || ""}>

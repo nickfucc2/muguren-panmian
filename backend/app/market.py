@@ -823,8 +823,10 @@ async def get_breadth(hub: Hub) -> tuple[dict, bool]:
         broken = pools["zb"]["total"] if pools else None
         limit_down = pools["dt"]["total"] if pools else None
         broken_rate = None
+        seal_rate = None
         if limit_up is not None and broken is not None and (limit_up + broken) > 0:
             broken_rate = broken / (limit_up + broken) * 100
+            seal_rate = limit_up / (limit_up + broken) * 100
         up = breadth["up"] if breadth else None
         down = breadth["down"] if breadth else None
         flat = breadth["flat"] if breadth else None
@@ -840,10 +842,11 @@ async def get_breadth(hub: Hub) -> tuple[dict, bool]:
             "broken": broken,
             "limit_down": limit_down,
             "broken_rate": broken_rate,
+            "seal_rate": seal_rate,
             "quote_date": (breadth or {}).get("quote_date") or (pools or {}).get("zt", {}).get("quote_date"),
             "errors": errors,
             "samples": {"zt": len(zt_rows), "zb": len(zb_rows), "dt": len(dt_rows)},
-            "note": "上涨、下跌、平盘来自东方财富涨跌分布；涨停、炸板、跌停来自涨停专题。炸板率 = 炸板 / (涨停 + 炸板)。",
+            "note": "上涨、下跌、平盘来自东方财富涨跌分布；涨停、炸板、跌停来自涨停专题。封板率 = 涨停 / (涨停 + 炸板)。",
         }
 
     return await hub.store.fetch("breadth", ttl_for("heavy", info), factory, stale=900, prefer_stale=True)

@@ -64,7 +64,15 @@ export function IndexStrip({
   const limitUp = breadth?.limit_up
   const broken = breadth?.broken
   const limitDown = breadth?.limit_down
-  const brokenRate = breadth?.broken_rate == null ? null : `${breadth.broken_rate.toFixed(1)}%`
+  const sealRateVal =
+    breadth?.seal_rate != null
+      ? breadth.seal_rate
+      : breadth?.broken_rate != null
+        ? 100 - breadth.broken_rate
+        : null
+  const sealRate = sealRateVal == null ? null : `${sealRateVal.toFixed(1)}%`
+  const sealRateTone =
+    sealRateVal == null ? "text-muted" : sealRateVal >= 75 ? "text-up" : sealRateVal < 60 ? "text-down" : "text-gold"
   const turnoverReady = turnover?.amount != null && turnover.change != null && turnover.amount > 0
   const turnoverYi = turnoverReady && turnover?.change != null ? turnoverChangeYi(turnover.change) : 0
   const turnoverTone = !turnoverReady || turnoverYi === 0 ? "text-paper" : turnoverYi > 0 ? "text-up" : "text-down"
@@ -103,14 +111,14 @@ export function IndexStrip({
             <span className="text-up">{upRatio ?? "—"}</span>
           </Cell>
 
-          <Cell label="涨停/炸板/跌停/炸板率" aria="涨停炸板跌停" divider>
+          <Cell label="涨停/炸板/跌停/封板率" aria="涨停炸板跌停与封板率" divider>
             <span className="text-up">{limitUp == null ? "—" : num(limitUp, 0)}</span>
             <span className="text-muted">/</span>
             <span className="text-[#6ec9d8]">{broken == null ? "—" : num(broken, 0)}</span>
             <span className="text-muted">/</span>
             <span className="text-down">{limitDown == null ? "—" : num(limitDown, 0)}</span>
             <span className="text-muted">/</span>
-            <span className="text-gold">{brokenRate ?? "—"}</span>
+            <span className={sealRateTone}>{sealRate ?? "—"}</span>
           </Cell>
           {breadthError && <span className="shrink-0 text-[11px] text-up">{breadthError}</span>}
         </div>
