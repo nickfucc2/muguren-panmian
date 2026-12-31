@@ -379,7 +379,7 @@ async def get_plate_fund_flow(hub, kind: str = "industry") -> tuple[dict, bool]:
         payload["outflow"] = await _attach_board_targets(hub, wanted, payload["outflow"])
         return payload
 
-    return await hub.store.fetch(f"plate_fund:{wanted}", ttl, factory, stale=600)
+    return await hub.store.fetch(f"plate_fund:{wanted}", ttl, factory, stale=600, prefer_stale=True)
 
 
 async def plate_fund_loop(hub) -> None:
