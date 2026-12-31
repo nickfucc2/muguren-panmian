@@ -20,6 +20,27 @@ class Store:
         self._fail_until: dict[str, float] = {}
         self._fail_error: dict[str, UpstreamError] = {}
         self._lock = asyncio.Lock()
+        self._last_sweep = 0.0
+
+    def sweep_expired(self, *, force: bool = False) -> int:
+        """只删除已超过备用期限的数据；仍可用于正常响应或故障回退的数据保留。
+
+        本方法不 await，可在持有 ``_lock`` 时调用，也可在 asyncio 单线程里直接调用。
+        """
+        now = time.monotonic()
+        if not force and now - self._last_sweep < 60:
+            return 0
+        self._last_sweep = now
+        expired = [key for key, item in self._data.items() if item[2] <= now]
+        for key in expired:
+            self._data.pop(key, None)
+        expired_fail = [key for key, until in self._fail_until.items() if until <= now]
+        for key in expired_fail:
+            self._fail_until.pop(key, None)
+            self._fail_error.pop(key, None)
+        for key in [key for key in self._fail_error if key not in self._fail_until]:
+            self._fail_error.pop(key, None)
+        return len(expired)
 
     def seed_stale(self, key: str, value: object, *, stale: float) -> None:
         """在内存里种一份可过期使用的旧照，供 fail_cooldown / prefer_stale 直接返回。"""
@@ -42,6 +63,7 @@ class Store:
     ) -> tuple[object, bool]:
         now = time.monotonic()
         async with self._lock:
+            self.sweep_expired()
             item = self._data.get(key)
             if item and item[1] > now:
                 return item[0], False
