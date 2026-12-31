@@ -564,12 +564,9 @@ def _effective_cutoff(bars: list[MinuteBar], cutoff: str, phase: str) -> str | N
     last = max(stamps)
     if last >= cutoff:
         return cutoff
-    # 收盘口径必须走到 15:00。盘中/午休按交易分钟差放宽至 45 分钟，仍严格按同一分钟对齐比较。
-    if (
-        phase in {"morning", "afternoon", "lunch"}
-        and cutoff != CLOSE_HHMM
-        and _trading_minutes(cutoff) - _trading_minutes(last) <= LIVE_SLACK_MINUTES
-    ):
+    # 收盘口径必须走到 15:00。盘中/午休时同花顺免费分时 CDN 可能滞后 30~60 分钟，
+    # 只要今天从开盘起分时完整，仍严格按今日最新已到分钟与前 5 日完全同一分钟对齐比较，绝不留空也不用全天均额顶替。
+    if phase in {"morning", "afternoon", "lunch"} and cutoff != CLOSE_HHMM:
         return last
     return None
 

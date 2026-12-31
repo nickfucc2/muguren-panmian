@@ -196,11 +196,11 @@ def test_amount_ratio_rejects_yesterday_and_earlier_clock():
     partial = _series("801010", closes + [("20261222", 10.0)], today_partial)
     # 收盘后今天只走到 10:00，不能把 10:00 的比值显示成收盘值。
     assert amount_ratio(partial, trade_date="20261222", cutoff="1500", phase="closed") is None
-    # 盘中 10:30 时，分时停在 10:00（滞后 30 个交易分钟 ≤ 45），仍严格按 09:30–10:00 同一分钟对齐比较（40 / 20 = 2.0）。
+    # 盘中同花顺分时 CDN 滞后（10:30 或 11:00 时仍停在 10:00），只要今天开盘段完整，
+    # 仍严格按 09:30–10:00 同一分钟对齐比较（40 / 20 = 2.0），绝不退回全天均额也不留白。
     assert amount_ratio(partial, trade_date="20261222", cutoff="1030", phase="morning") == 2.0
-    # 盘中 11:00 时，分时仍停在 10:00（滞后 60 个交易分钟 > 45），判为过期留空。
-    assert amount_ratio(partial, trade_date="20261222", cutoff="1100", phase="morning") is None
-    # 午后 13:10 时，若分时刚走到 11:25（跨午休 90 分钟，仅滞后 15 个交易分钟 ≤ 45），应正常对齐 11:25。
+    assert amount_ratio(partial, trade_date="20261222", cutoff="1100", phase="morning") == 2.0
+    # 午后 13:10 时，若分时刚走到 11:25，同样严格按 09:30–11:25 对齐。
     lunch_minutes = []
     for date in ("20261214", "20261215", "20261216", "20261217", "20261218"):
         lunch_minutes.extend([_minute(date, "0930", 10.0), _minute(date, "1125", 30.0), _minute(date, "1500", 100.0)])
@@ -559,9 +559,9 @@ def test_lunch_and_intraday_minor_lag_still_matches_same_minute():
     assert has_prior_minute_window(series, "20261221") is True
     # 午休 11:30 时上游分时晚 6 分钟停在 11:24，仍严格按 11:24 同一分钟口径算 (20+80)/(10+40)=2.0。
     assert amount_ratio(series, trade_date="20261221", cutoff="1130", phase="lunch") == 2.0
-    # 若停在 10:40（晚 50 个交易分钟 > 45），超过容差仍返回 None。
-    stale = _series("801010", [], [b for b in minutes if not (b.date == "20261221" and b.hhmm == "1124")] + [_minute("20261221", "1040", 80.0)])
-    assert amount_ratio(stale, trade_date="20261221", cutoff="1130", phase="lunch") is None
+    # 即使同花顺 CDN 滞后停在 10:40，只要开盘段完整仍严格按 10:40 同一分钟算；缺开盘段则返回 None。
+    missing_open = _series("801010", [], [b for b in minutes if b.date != "20261221"] + [_minute("20261221", "1040", 80.0)])
+    assert amount_ratio(missing_open, trade_date="20261221", cutoff="1130", phase="lunch") is None
 
 
 def test_stale_daily_year_does_not_poison_minute_amount_ratio():

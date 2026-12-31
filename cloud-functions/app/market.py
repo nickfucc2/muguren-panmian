@@ -2562,9 +2562,8 @@ async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
     info = session_info()
     minute_ttl, daily_ttl = _pulse_ttls(info)
     quote_ttl = _pulse_quote_ttl(info)
-    if hub.pulse_sem is None:
-        hub.pulse_sem = asyncio.Semaphore(PULSE_CONCURRENCY)
-    semaphore = hub.pulse_sem
+    # 行业(31个)与概念(60个)各自限流 2 并发，总并发 ≤ 4 既防 502 又避免默认申万一级被概念队列饿死
+    semaphore = asyncio.Semaphore(PULSE_CONCURRENCY)
 
     async def one(spec: dict) -> None:
         key = spec["key"]
