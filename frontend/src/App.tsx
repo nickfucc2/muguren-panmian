@@ -475,6 +475,30 @@ export default function App() {
     setStars((prev) => (prev.includes(code) ? prev.filter((item) => item !== code) : [code, ...prev]))
   }
 
+  function addStars(codes: string[]) {
+    const clean = codes.filter((c) => /^\d{6}$/.test(c))
+    if (!clean.length) return
+    setStars((prev) => {
+      const next = [...prev]
+      for (let i = clean.length - 1; i >= 0; i -= 1) {
+        if (!next.includes(clean[i])) next.unshift(clean[i])
+      }
+      return next
+    })
+  }
+
+  function replaceStars(codes: string[]) {
+    const seen = new Set<string>()
+    const next: string[] = []
+    for (const c of codes) {
+      if (/^\d{6}$/.test(c) && !seen.has(c)) {
+        seen.add(c)
+        next.push(c)
+      }
+    }
+    setStars(next)
+  }
+
   const listMatches = Boolean(
     stockData && (
       (mode === "board" && stockData.scope === "board" && stockData.node === selection?.id) ||
@@ -711,6 +735,7 @@ export default function App() {
             onMode={setMode}
             onOpen={(code, name) => setDrawer({ code, name })}
             onToggleStar={toggleStar}
+            onAddStars={addStars}
             onSelectTheme={(id, name) => {
               setFocusCode(null)
               setMode("board")
@@ -755,6 +780,8 @@ export default function App() {
           onMode={setMode}
           onOpen={(code, name) => setDrawer({ code, name })}
           onToggleStar={toggleStar}
+          onAddStars={addStars}
+          onReplaceStars={replaceStars}
           onExplain={() => setShowSpec(true)}
           onSelectTheme={(id, name) => {
             setFocusCode(null)

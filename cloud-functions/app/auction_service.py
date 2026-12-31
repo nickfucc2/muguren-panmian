@@ -316,17 +316,33 @@ async def _fill_first_minute_amounts(hub: Hub, trade_date: str, codes: list[str]
 
 
 async def auction_loop(hub: Hub) -> None:
-    """交易日 09:15–09:25 实时盘前采样器：每 4 秒批量抓取候选池腾讯盘口快照并落盘。"""
-    await asyncio.sleep(1.0)
+    """交易日 09:15–09:25 实时盘前采样器 + 启动/09:26 轻预热一次（避免首次点开竞价选股等 5 秒）。"""
+    try:
+        await asyncio.wait_for(hub._warm_stop.wait(), timeout=5.0)
+        return
+    except asyncio.TimeoutError:
+        pass
+
     last_saved_hhmm = ""
+    warmed_date = ""
     while not hub._warm_stop.is_set():
         now = now_sh()
         weekday = now.weekday() < 5
+        today_str = now.strftime("%Y%m%d")
         hhmmss = now.strftime("%H%M%S")
         in_window = weekday and "091430" <= hhmmss <= "092600"
+
         if not in_window:
+            # 启动后或 09:26 竞价结束后，每个自然日仅轻预热一次（补齐候选池与 0930 首分钟额），不增加后台轮询
+            need_warm = (warmed_date != today_str) and (not weekday or hhmmss >= "092605" or hhmmss < "090000")
+            if need_warm:
+                try:
+                    await get_auction(hub)
+                    warmed_date = today_str
+                except Exception:
+                    pass
             try:
-                await asyncio.wait_for(hub._warm_stop.wait(), timeout=20.0)
+                await asyncio.wait_for(hub._warm_stop.wait(), timeout=30.0)
                 break
             except asyncio.TimeoutError:
                 continue

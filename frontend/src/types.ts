@@ -111,6 +111,7 @@ export interface Board {
   ret_5_rank?: number | null
   ret_5_total?: number | null
   amt_ratio?: number | null
+  amt_ratio_at?: string | null
 }
 
 export interface Stock {

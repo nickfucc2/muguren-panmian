@@ -578,6 +578,19 @@ def test_stale_daily_year_does_not_poison_minute_amount_ratio():
     series = Series("801010", "农林牧渔", stale_daily, minutes)
     assert amount_ratio(series, trade_date="20261221", cutoff="1030", phase="morning") == 180 / 120
 
+    rows = [{"id": "sw1_110000", "name": "农林牧渔"}]
+    score_boards(rows, {"sw1_110000": series}, kind="industry", trade_date="20261221", cutoff="1045", phase="morning")
+    assert rows[0]["amt_ratio"] == 180 / 120
+    assert rows[0]["amt_ratio_at"] == "10:30"
+
+    close_daily = [DailyBar(d, 10.0, 100.0) for d in ("20261214", "20261215", "20261216", "20261217", "20261218")] + [DailyBar("20261221", 10.0, 150.0)]
+    close_series = Series("801010", "农林牧渔", close_daily, [])
+    close_rows = [{"id": "sw1_110000", "name": "农林牧渔"}]
+    score_boards(close_rows, {"sw1_110000": close_series}, kind="industry", trade_date="20261221", cutoff="1500", phase="closed")
+    assert close_rows[0]["amt_ratio"] == 1.5
+    assert close_rows[0]["amt_ratio_at"] == "收盘"
+
+
 
 def test_single_board_amt_ratio_scores_without_full_cohort():
     # 单板块已有数据时 score_boards 立刻写入 amt_ratio，不必等 24 个行业全齐。

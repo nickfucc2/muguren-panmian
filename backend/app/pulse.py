@@ -112,6 +112,7 @@ def blank_pulse() -> dict:
         "ret_5_rank": None,
         "ret_5_total": None,
         "amt_ratio": None,
+        "amt_ratio_at": None,
     }
 
 
@@ -600,6 +601,43 @@ def minutes_cover_asof(series: Series, trade_date: str, cutoff: str, phase: str)
     return _effective_cutoff(today, cutoff, phase) is not None
 
 
+def amount_ratio_with_clock(
+    series: Series,
+    *,
+    trade_date: str | None = None,
+    cutoff: str | None = None,
+    phase: str | None = None,
+) -> tuple[float | None, str | None]:
+    """返回 (5日额比, 实际对齐时刻 'HH:MM')。"""
+    if trade_date is None or cutoff is None or phase is None:
+        got_date, got_cutoff, got_phase = series_asof(series)
+        trade_date = trade_date or got_date
+        cutoff = cutoff if cutoff is not None else got_cutoff
+        phase = phase or got_phase
+    grouped = _minutes_by_date(series.minutes)
+    today = grouped.get(trade_date) or []
+    effective = _effective_cutoff(today, cutoff, phase)
+    if effective is None:
+        return None, None
+    today_amount = _sum_until(today, effective)
+    if today_amount is None:
+        return None, None
+    prior_dates = _prior_trade_dates(series, trade_date)
+    if len(prior_dates) < WINDOW:
+        return None, None
+    priors: list[float] = []
+    for date in prior_dates:
+        amount = _sum_until(grouped.get(date) or [], effective)
+        if amount is None:
+            return None, None
+        priors.append(amount)
+    average = sum(priors) / WINDOW
+    if average <= 0:
+        return None, None
+    clock_text = f"{effective[:2]}:{effective[2:]}" if len(effective) == 4 else effective
+    return today_amount / average, clock_text
+
+
 def amount_ratio(
     series: Series,
     *,
@@ -613,32 +651,8 @@ def amount_ratio(
     同一分钟对不上，或前 5 日缺一天，也返回 None。不用全天均额顶替。
     收盘后当前分钟是 15:00，累加结果等于全天。
     """
-    if trade_date is None or cutoff is None or phase is None:
-        got_date, got_cutoff, got_phase = series_asof(series)
-        trade_date = trade_date or got_date
-        cutoff = cutoff if cutoff is not None else got_cutoff
-        phase = phase or got_phase
-    grouped = _minutes_by_date(series.minutes)
-    today = grouped.get(trade_date) or []
-    effective = _effective_cutoff(today, cutoff, phase)
-    if effective is None:
-        return None
-    today_amount = _sum_until(today, effective)
-    if today_amount is None:
-        return None
-    prior_dates = _prior_trade_dates(series, trade_date)
-    if len(prior_dates) < WINDOW:
-        return None
-    priors: list[float] = []
-    for date in prior_dates:
-        amount = _sum_until(grouped.get(date) or [], effective)
-        if amount is None:
-            return None
-        priors.append(amount)
-    average = sum(priors) / WINDOW
-    if average <= 0:
-        return None
-    return today_amount / average
+    ratio, _clock = amount_ratio_with_clock(series, trade_date=trade_date, cutoff=cutoff, phase=phase)
+    return ratio
 
 
 def _today_full_amount(series: Series, trade_date: str) -> float | None:
@@ -708,10 +722,14 @@ def score_boards(
             row_date, row_cutoff, row_phase = series_asof(series)
         else:
             row_date, row_cutoff, row_phase = trade_date, cutoff, phase
-        row["amt_ratio"] = amount_ratio(series, trade_date=row_date, cutoff=row_cutoff, phase=row_phase)
+        ratio, ratio_clock = amount_ratio_with_clock(series, trade_date=row_date, cutoff=row_cutoff, phase=row_phase)
+        row["amt_ratio"] = ratio
+        row["amt_ratio_at"] = ratio_clock
         # 还没开盘，或今天休市时，同一时刻比较会空。改用该已完成交易日的收盘口径。
         if row["amt_ratio"] is None and row_cutoff == CLOSE_HHMM:
             row["amt_ratio"] = close_amount_ratio(series, trade_date=row_date)
+            if row["amt_ratio"] is not None:
+                row["amt_ratio_at"] = "收盘"
 
     persist_window = persist_window_dates(list(persist_returns_by_id.values()), min_universe)
     if len(persist_window) < WINDOW:

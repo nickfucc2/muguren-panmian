@@ -383,7 +383,7 @@ async def get_plate_fund_flow(hub, kind: str = "industry") -> tuple[dict, bool]:
 
 
 async def plate_fund_loop(hub) -> None:
-    """进程启动后轻预热一次行业资金榜，避免首次切到资金页签等待。"""
+    """进程启动后轻预热一次默认的概念资金榜，避免首次切到资金页签等待。"""
     if not PLATE_FUND_AUTO:
         return
     try:
@@ -392,6 +392,6 @@ async def plate_fund_loop(hub) -> None:
     except asyncio.TimeoutError:
         pass
     try:
-        await get_plate_fund_flow(hub, "industry")
+        await get_plate_fund_flow(hub, "concept")
     except Exception:
         return

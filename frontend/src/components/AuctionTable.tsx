@@ -63,6 +63,7 @@ export function AuctionTable({
   onMode,
   onOpen,
   onToggleStar,
+  onAddStars,
   onSelectTheme,
 }: {
   list: AuctionList | null
@@ -73,6 +74,7 @@ export function AuctionTable({
   onMode: (mode: RightMode) => void
   onOpen: (code: string, name: string) => void
   onToggleStar: (code: string) => void
+  onAddStars?: (codes: string[]) => void
   onSelectTheme?: (id: string, name: string) => void
 }) {
   const [viewMode, setViewMode] = useState<ViewMode>("theme")
@@ -80,6 +82,7 @@ export function AuctionTable({
   const [hideOneWord, setHideOneWord] = useState(true)
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "score", dir: "desc" })
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
+  const [batchTip, setBatchTip] = useState("")
 
   const filteredItems = useMemo(() => {
     return (list?.items || []).filter((row) => {
@@ -442,6 +445,28 @@ export function AuctionTable({
             />
             隐藏一字板{list?.one_word_count ? `(${list.one_word_count})` : ""}
           </label>
+          {onAddStars && (list?.qualified_count ?? 0) > 0 && (() => {
+            const qualifiedCodes = (list?.items || []).filter((r) => r.qualified).map((r) => r.code)
+            const toAdd = qualifiedCodes.filter((c) => !stars.includes(c))
+            return toAdd.length > 0 ? (
+              <button
+                type="button"
+                className="rounded border border-gold/50 bg-gold/10 px-1.5 py-px text-[11px] text-gold hover:bg-gold/20"
+                title="把当前所有达标标的批量加入「自选」页签，方便盘中持续盯盘"
+                onClick={() => {
+                  onAddStars(toAdd)
+                  setBatchTip(`已加 ${toAdd.length} 只`)
+                  window.setTimeout(() => setBatchTip(""), 2000)
+                }}
+              >
+                + 达标全加自选({toAdd.length})
+              </button>
+            ) : (
+              <span className="rounded bg-ink px-1.5 py-px text-[10.5px] text-muted">
+                {batchTip || "达标已全自选"}
+              </span>
+            )
+          })()}
           <span className="ml-auto hidden truncate text-[11px] text-muted/80 xl:inline" title={ruleTooltip}>
             悬停「龙头/中军/前排」或「竞价分」看依据
           </span>

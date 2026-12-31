@@ -5425,6 +5425,7 @@ def board_public(row: dict) -> dict:
         "ret_5_rank": row.get("ret_5_rank"),
         "ret_5_total": row.get("ret_5_total"),
         "amt_ratio": row.get("amt_ratio"),
+        "amt_ratio_at": row.get("amt_ratio_at"),
     }
     if kept["pinyin"] is None and kept["name"]:
         full, initials = pinyin_keys(kept["name"])

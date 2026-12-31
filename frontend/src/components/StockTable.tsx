@@ -154,6 +154,11 @@ function cell(
   return null
 }
 
+function extractCodes(text: string): string[] {
+  const matches = text.match(/(?<!\d)[036489]\d{5}(?!\d)/g) || []
+  return Array.from(new Set(matches))
+}
+
 export function StockTable({
   mode,
   list,
@@ -167,6 +172,8 @@ export function StockTable({
   onMode,
   onOpen,
   onToggleStar,
+  onAddStars,
+  onReplaceStars,
   onExplain,
   onSelectTheme,
   focusCode,
@@ -184,6 +191,8 @@ export function StockTable({
   onMode: (mode: "board" | "market" | "watch" | "strategy" | "auction") => void
   onOpen: (code: string, name: string) => void
   onToggleStar: (code: string) => void
+  onAddStars?: (codes: string[]) => void
+  onReplaceStars?: (codes: string[]) => void
   onExplain: () => void
   onSelectTheme?: (id: string, name: string) => void
   focusCode?: string | null
@@ -197,6 +206,9 @@ export function StockTable({
   const [moreCols, setMoreCols] = useState(false)
   const [flashCode, setFlashCode] = useState<string | null>(null)
   const [visibleCount, setVisibleCount] = useState(RENDER_STEP)
+  const [watchIoOpen, setWatchIoOpen] = useState(false)
+  const [watchText, setWatchText] = useState("")
+  const [watchTip, setWatchTip] = useState("")
   const focusRef = useRef<HTMLTableRowElement | null>(null)
   const scrollerRef = useRef<HTMLDivElement | null>(null)
   const columns = moreCols ? [...CORE_COLUMNS, ...EXTRA_COLUMNS] : CORE_COLUMNS
@@ -337,6 +349,45 @@ export function StockTable({
             )}
           </div>
           <div className="ml-auto flex items-center gap-1 text-[11.5px]">
+            {mode === "watch" && (onAddStars || onReplaceStars) && (
+              <>
+                {watchTip && <span className="text-[11px] text-gold">{watchTip}</span>}
+                <button
+                  type="button"
+                  className="rounded border border-line/80 px-1.5 py-0.5 text-muted hover:border-gold/60 hover:text-paper disabled:opacity-40"
+                  disabled={stars.length === 0}
+                  title="复制全部自选 6 位股票代码到剪贴板，方便备份或迁移设备"
+                  onClick={() => {
+                    const text = stars.join(",")
+                    if (navigator.clipboard?.writeText) {
+                      navigator.clipboard
+                        .writeText(text)
+                        .then(() => {
+                          setWatchTip(`已复制 ${stars.length} 只`)
+                          window.setTimeout(() => setWatchTip(""), 2200)
+                        })
+                        .catch(() => {
+                          setWatchText(text)
+                          setWatchIoOpen(true)
+                        })
+                    } else {
+                      setWatchText(text)
+                      setWatchIoOpen(true)
+                    }
+                  }}
+                >
+                  导出
+                </button>
+                <button
+                  type="button"
+                  className={`rounded border px-1.5 py-0.5 ${watchIoOpen ? "border-gold/60 bg-panel-2 text-paper" : "border-line/80 text-muted hover:border-gold/60 hover:text-paper"}`}
+                  title="粘贴股票代码串批量导入自选"
+                  onClick={() => setWatchIoOpen((open) => !open)}
+                >
+                  导入
+                </button>
+              </>
+            )}
             <button
               type="button"
               className={`rounded px-2 py-0.5 ${moreCols ? "bg-panel-2 text-paper" : "text-muted hover:text-paper"}`}
@@ -347,6 +398,66 @@ export function StockTable({
             <button type="button" className="rounded px-2 py-0.5 text-gold hover:bg-panel-2" onClick={onExplain}>适配度说明</button>
           </div>
         </div>
+        {mode === "watch" && watchIoOpen && (() => {
+          const parsed = extractCodes(watchText)
+          return (
+            <div className="flex flex-col gap-1.5 rounded border border-line bg-ink/80 p-2 text-[11.5px]">
+              <textarea
+                rows={2}
+                value={watchText}
+                onChange={(event) => setWatchText(event.target.value)}
+                placeholder="粘贴 6 位 A 股代码（支持逗号、空格、换行或带股票名称，会自动提取代码）"
+                className="w-full resize-none rounded border border-line bg-panel px-2 py-1 text-[12px] text-paper outline-none placeholder:text-muted/70 focus:border-gold/60"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] text-muted">
+                  {parsed.length > 0 ? `已识别 ${parsed.length} 只有效代码` : "暂无有效 6 位 A 股代码"}
+                </span>
+                <div className="ml-auto flex items-center gap-1.5">
+                  {onAddStars && (
+                    <button
+                      type="button"
+                      disabled={parsed.length === 0}
+                      className="rounded border border-gold/60 bg-gold/15 px-2 py-0.5 text-gold hover:bg-gold/25 disabled:opacity-40"
+                      onClick={() => {
+                        onAddStars(parsed)
+                        setWatchTip(`已追加 ${parsed.length} 只`)
+                        setWatchText("")
+                        setWatchIoOpen(false)
+                        window.setTimeout(() => setWatchTip(""), 2200)
+                      }}
+                    >
+                      追加合并
+                    </button>
+                  )}
+                  {onReplaceStars && (
+                    <button
+                      type="button"
+                      disabled={parsed.length === 0}
+                      className="rounded border border-line px-2 py-0.5 text-paper hover:border-up/60 hover:text-up disabled:opacity-40"
+                      onClick={() => {
+                        onReplaceStars(parsed)
+                        setWatchTip(`已替换 ${parsed.length} 只`)
+                        setWatchText("")
+                        setWatchIoOpen(false)
+                        window.setTimeout(() => setWatchTip(""), 2200)
+                      }}
+                    >
+                      覆盖替换
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="rounded px-1.5 py-0.5 text-muted hover:text-paper"
+                    onClick={() => setWatchIoOpen(false)}
+                  >
+                    关闭
+                  </button>
+                </div>
+              </div>
+            </div>
+          )
+        })()}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
           <div className="flex items-center gap-0.5 rounded bg-ink/80 p-0.5">
             {MARKETS.map((item) => {

@@ -17,6 +17,12 @@ function ratioText(value: number | null | undefined) {
 
 function amtTitle(item: Board) {
   if (item.amt_ratio == null) return "暂无同一分钟历史成交额"
+  if (item.amt_ratio_at === "收盘") {
+    return `收盘口径：全天成交额是前 5 个交易日日均成交额的 ${item.amt_ratio.toFixed(2)} 倍`
+  }
+  if (item.amt_ratio_at) {
+    return `同分钟对齐至 ${item.amt_ratio_at}：今日截至 ${item.amt_ratio_at} 的成交额，是前 5 个交易日同分钟均额的 ${item.amt_ratio.toFixed(2)} 倍`
+  }
   return `今日截至当前这一分钟的成交额，是前 5 个交易日同一分钟平均成交额的 ${item.amt_ratio.toFixed(2)} 倍`
 }
 

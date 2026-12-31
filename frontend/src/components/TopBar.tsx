@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react"
 import type { SearchHit, Session } from "../types"
 import { clock } from "../format"
 
@@ -44,8 +45,24 @@ export function TopBar({
   onQuery: (value: string) => void
   onPick: (hit: SearchHit) => void
 }) {
+  const inputRef = useRef<HTMLInputElement | null>(null)
   const active = session?.active
   const poll = session?.polls.indices
+
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return
+      event.preventDefault()
+      inputRef.current?.focus()
+      inputRef.current?.select()
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [])
+
   return (
     <header className="safe-top sticky top-0 z-30 border-b border-line/80 bg-ink/90 backdrop-blur">
       <div className="flex w-full flex-col gap-1 px-3 py-1 md:relative md:flex-row md:items-center md:gap-x-3">
@@ -61,12 +78,27 @@ export function TopBar({
           <div className="relative min-w-[9.5rem] flex-1 md:absolute md:left-1/2 md:w-[220px] md:min-w-0 md:-translate-x-1/2">
             <SearchIcon className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted/55" />
             <input
+              ref={inputRef}
               value={query}
               onChange={(event) => onQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  if (query) onQuery("")
+                  inputRef.current?.blur()
+                }
+              }}
               placeholder="个股 / 概念 / 板块"
-              aria-label="搜索个股、概念或申万板块"
-              className="w-full rounded-md border border-line bg-panel py-1.5 pl-7 pr-2 text-[13px] outline-none placeholder:text-muted/70 md:py-1"
+              aria-label="搜索个股、概念或申万板块（快捷键 /）"
+              className="w-full rounded-md border border-line bg-panel py-1.5 pl-7 pr-7 text-[13px] outline-none placeholder:text-muted/70 focus:border-gold/60 md:py-1"
             />
+            {!query && (
+              <kbd
+                className="pointer-events-none absolute right-2 top-1/2 hidden -translate-y-1/2 rounded border border-line/80 bg-ink/80 px-1 text-[10px] text-muted md:inline"
+                title="按 / 键快速聚焦搜索框"
+              >
+                /
+              </kbd>
+            )}
             {query.trim() && (
               <ul className="absolute left-0 z-40 mt-1 max-h-80 w-full overflow-auto rounded-lg border border-line bg-panel py-1 shadow-2xl md:left-1/2 md:w-[min(320px,70vw)] md:-translate-x-1/2" role="listbox">
                 {hits.length === 0 && <li className="px-3 py-2 text-sm text-muted">没有匹配</li>}
