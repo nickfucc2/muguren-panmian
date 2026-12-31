@@ -141,9 +141,9 @@ MARKET_SNAP_AUTO = os.environ.get("MUGUREN_MARKET_SNAP", "1") != "0"
 PLATE_FUND_AUTO = os.environ.get("MUGUREN_PLATE_FUND", "1") != "0"
 # 测试里关掉集合竞价盘前采集，避免单测启动后台协程。
 AUCTION_AUTO = os.environ.get("MUGUREN_AUCTION", "1") != "0"
-PULSE_CONCURRENCY = 4
+PULSE_CONCURRENCY = 2
 PULSE_CONCEPT_LIMIT = 60
-PULSE_MISS_TTL = 90
+PULSE_MISS_TTL = 45
 
 NODE_RE = re.compile(r"^[A-Za-z0-9_]{1,40}$")
 CODE_RE = re.compile(r"^\d{6}$")
@@ -268,6 +268,7 @@ class Hub:
         self.pulse_series: dict[str, dict] = {}
         self.pulse_miss: dict[str, float] = {}
         self.pulse_tasks: dict[str, asyncio.Task] = {}
+        self.pulse_sem: asyncio.Semaphore | None = None
         self.warm_node: str | None = None
         self._warm_task: asyncio.Task | None = None
         self._warm_stop = asyncio.Event()
@@ -2315,11 +2316,18 @@ def _time_has_bars(text: str) -> bool:
     return bool(date and bars)
 
 
-async def _ths_time(hub: Hub, market: str, code: str, min_hhmm: str = "") -> str:
+async def _ths_time(
+    hub: Hub,
+    market: str,
+    code: str,
+    min_hhmm: str = "",
+    *,
+    expected_date: str = "",
+) -> str:
     url = f"https://d.10jqka.com.cn/v6/time/{market}_{code}/last.js"
     last: Exception | None = None
     best = ""
-    best_hhmm = ""
+    best_stamp = ("", "")
     for attempt in range(3):
         try:
             text = await _request(hub, url, None, 10, "同花顺")
@@ -2327,16 +2335,19 @@ async def _ths_time(hub: Hub, market: str, code: str, min_hhmm: str = "") -> str
             last = exc
             await asyncio.sleep(0.5 * (attempt + 1))
             continue
-        # 分时也会偶发空包或半截。空结果不能当成今天没有成交。
+        # 分时也会偶发空包、502 或命中旧 CDN 节点（返回昨天的 15:00）。按 (date, hhmm) 择优，绝不让昨天覆盖今天。
         if _time_has_bars(text):
-            _date, bars = parse_time_minutes(text)
+            got_date, bars = parse_time_minutes(text)
             last_hhmm = bars[-1].hhmm if bars else ""
-            if last_hhmm >= best_hhmm:
+            stamp = (got_date, last_hhmm)
+            if stamp >= best_stamp:
                 best = text
-                best_hhmm = last_hhmm
-            if not min_hhmm or last_hhmm >= min_hhmm:
+                best_stamp = stamp
+            date_ok = not expected_date or got_date >= expected_date
+            hhmm_ok = not min_hhmm or last_hhmm >= min_hhmm
+            if date_ok and hhmm_ok:
                 return text
-            last = UpstreamError("同花顺", "分时还没走到当前时刻")
+            last = UpstreamError("同花顺", "分时停在旧日期或未到截止时刻")
         else:
             last = UpstreamError("同花顺", "分时没有返回")
         await asyncio.sleep(0.5 * (attempt + 1))
@@ -2486,11 +2497,8 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
         today_bars = []
         time_date = ""
         try:
-            need_hhmm = cutoff
-            if phase in {"morning", "afternoon", "lunch"} and cutoff:
-                total_min = max(0, int(cutoff[:2]) * 60 + int(cutoff[2:]) - 5)
-                need_hhmm = f"{total_min // 60:02d}{total_min % 60:02d}"
-            time_text = await _ths_time(hub, spec["market"], spec["code"], need_hhmm)
+            need_hhmm = CLOSE_HHMM if cutoff == CLOSE_HHMM else ""
+            time_text = await _ths_time(hub, spec["market"], spec["code"], need_hhmm, expected_date=trade_date)
             time_date, today_bars = parse_time_minutes(time_text)
             if time_date and time_date >= session_date:
                 session_date = time_date
@@ -2554,7 +2562,9 @@ async def _refresh_pulse(hub: Hub, kind: str, specs: list[dict]) -> None:
     info = session_info()
     minute_ttl, daily_ttl = _pulse_ttls(info)
     quote_ttl = _pulse_quote_ttl(info)
-    semaphore = asyncio.Semaphore(PULSE_CONCURRENCY)
+    if hub.pulse_sem is None:
+        hub.pulse_sem = asyncio.Semaphore(PULSE_CONCURRENCY)
+    semaphore = hub.pulse_sem
 
     async def one(spec: dict) -> None:
         key = spec["key"]

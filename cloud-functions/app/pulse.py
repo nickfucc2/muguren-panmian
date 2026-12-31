@@ -61,8 +61,9 @@ MIN_UNIVERSE = {"industry": 24, "concept": 40}
 OPEN_HHMM = "0935"
 CLOSE_HHMM = "1500"
 LUNCH_HHMM = "1130"
-# 连续竞价与午休快照里分钟线偶发晚几分钟，仍严格按同一分钟对齐比较。
-LIVE_SLACK_MINUTES = 10
+# 同花顺公开分时 CDN 在盘中通常滞后 20~35 分钟；允许最多 45 个交易分钟（自动扣掉 11:30–13:00 午休），
+# 仍严格按今日最新已到分钟与前 5 日完全同一分钟对齐比较，绝不用全天均额顶替。
+LIVE_SLACK_MINUTES = 45
 
 
 def _intern_text(value: str) -> str:
@@ -540,6 +541,20 @@ def series_asof(series: Series, now: datetime | None = None) -> tuple[str, str, 
     )
 
 
+def _trading_minutes(hhmm: str) -> int:
+    """将 HHMM 换算为距离 09:30 的有效交易分钟数（自动扣除 11:30–13:00 午休 90 分钟）。"""
+    total = int(hhmm[:2]) * 60 + int(hhmm[2:])
+    if total <= 9 * 60 + 30:
+        return 0
+    if total <= 11 * 60 + 30:
+        return total - (9 * 60 + 30)
+    if total <= 13 * 60:
+        return 120
+    if total <= 15 * 60:
+        return 120 + (total - 13 * 60)
+    return 240
+
+
 def _effective_cutoff(bars: list[MinuteBar], cutoff: str, phase: str) -> str | None:
     if not bars or not cutoff:
         return None
@@ -549,11 +564,11 @@ def _effective_cutoff(bars: list[MinuteBar], cutoff: str, phase: str) -> str | N
     last = max(stamps)
     if last >= cutoff:
         return cutoff
-    # 收盘口径必须走到 15:00。盘中/午休允许分钟线晚几分钟，仍严格按同一分钟对齐比较。
+    # 收盘口径必须走到 15:00。盘中/午休按交易分钟差放宽至 45 分钟，仍严格按同一分钟对齐比较。
     if (
         phase in {"morning", "afternoon", "lunch"}
         and cutoff != CLOSE_HHMM
-        and last >= _shift_hhmm(cutoff, -LIVE_SLACK_MINUTES)
+        and _trading_minutes(cutoff) - _trading_minutes(last) <= LIVE_SLACK_MINUTES
     ):
         return last
     return None
