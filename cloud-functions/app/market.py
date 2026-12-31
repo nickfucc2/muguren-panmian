@@ -4593,7 +4593,7 @@ async def warm_loop(hub: Hub) -> None:
                     except UpstreamError:
                         pass
                 try:
-                    await get_hot(hub, node)
+                    await get_hot(hub, None)
                 except UpstreamError:
                     pass
                 boot_warmed = True
@@ -4637,7 +4637,7 @@ async def _hot_eastmoney(hub: Hub, limit: int = HOT_LIMIT) -> dict:
             "pageNo": 1,
             "pageSize": limit,
         },
-        8,
+        4.5,
         "东财人气榜",
     )
     rows = payload.get("data") if isinstance(payload, dict) else None
@@ -4704,7 +4704,7 @@ async def _hot_ths_web(hub: Hub, limit: int = HOT_LIMIT) -> dict:
         hub,
         "https://dq.10jqka.com.cn/fuyao/hot_list_data/out/hot_list/v1/stock",
         {"stock_type": "a", "type": "hour", "list_type": "normal"},
-        12,
+        5.0,
         "同花顺热榜",
     )
     stock_list = ((payload.get("data") or {}).get("stock_list") if isinstance(payload, dict) else None) or []
@@ -4752,7 +4752,7 @@ async def _hot_guba(hub: Hub, limit: int = HOT_LIMIT) -> dict:
             "pageNo": 1,
             "pageSize": limit,
         },
-        8,
+        4.5,
         "股吧热股",
     )
     rows = payload.get("data") if isinstance(payload, dict) else None
@@ -4893,11 +4893,39 @@ def _schedule_em_industry_names(hub: Hub) -> None:
 
 def _cached_hot_concepts(hub: Hub, code: str) -> list[dict] | None:
     cached = hub.hot_concepts.get(code)
-    if cached is None:
+    if cached is not None and time.monotonic() - cached[0] < HOT_CONCEPT_TTL * 4:
+        return cached[1]
+    return None
+
+
+def _fallback_ths_hot_concepts(hub: Hub, code: str) -> list[dict] | None:
+    """东财个股相关板块失败或缺失时，回退使用已缓存的同花顺 F10 核心概念（带概念榜实时涨幅）。"""
+    cached = hub.theme_members.get(code)
+    if not cached or not cached[1]:
         return None
-    if time.monotonic() - cached[0] >= HOT_CONCEPT_TTL * 4:
-        return None
-    return cached[1]
+    pct_by_cid: dict[str, float | None] = {}
+    pct_by_name: dict[str, float | None] = {}
+    for row in hub.ths_concepts or []:
+        if not isinstance(row, dict):
+            continue
+        cid = str(row.get("cid") or "")
+        name = str(row.get("name") or "").strip()
+        pct_val = fnum(row.get("pct"))
+        if cid:
+            pct_by_cid[cid] = pct_val
+        if name:
+            pct_by_name[name] = pct_val
+    out: list[dict] = []
+    for item in cached[1]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        cid = str(item.get("cid") or "").strip()
+        if not name:
+            continue
+        pct_val = pct_by_cid.get(cid) if cid in pct_by_cid else pct_by_name.get(name)
+        out.append({"code": cid, "name": name, "pct": pct_val})
+    return out or None
 
 
 def _hot_note_for_code(
@@ -4914,8 +4942,12 @@ def _hot_note_for_code(
     if zt_row is not None:
         reason = str(zt_row.get("reason") or reasons.get(code) or "").strip()
         label = zt_row.get("board_label") or days_boards_text(zt_row)
-        if reason or label:
+        if reason:
             return {"note_kind": "limit", "reason": reason, "board_label": label, "concepts": []}
+        if label:
+            # 涨停股有板数但暂缺涨停原因时，附带热门概念兜底，避免右侧原因栏留白
+            picked = pick_hot_concepts(concepts, limit=2, industry_names=industry_names) if concepts else []
+            return {"note_kind": "limit", "reason": "", "board_label": label, "concepts": picked}
     zb_row = zb_map.get(code)
     if zb_row is not None:
         reason = str(reasons.get(code) or "").strip()
@@ -4938,7 +4970,7 @@ def _apply_hot_note(row: dict, note: dict) -> None:
 
 
 async def attach_hot_notes(hub: Hub, payload: dict) -> dict:
-    """给热榜补涨停原因或热门概念。缺数据留空，不挡住榜单本身。"""
+    """给热榜补涨停原因或热门概念。东财板块接口偶发失败时自动回退同花顺 F10 缓存概念，不挡住榜单本身。"""
     merged = payload.get("merged") or []
     columns = payload.get("columns") or []
     codes: list[str] = []
@@ -4965,7 +4997,8 @@ async def attach_hot_notes(hub: Hub, payload: dict) -> dict:
 
     need_concepts = []
     for code in codes:
-        if code in zt_map:
+        zt_row = zt_map.get(code)
+        if zt_row is not None and str(zt_row.get("reason") or reasons.get(code) or "").strip():
             continue
         if code in zb_map and str(reasons.get(code) or "").strip():
             continue
@@ -4981,8 +5014,12 @@ async def attach_hot_notes(hub: Hub, payload: dict) -> dict:
         concepts = None
         if code in need_concepts:
             concepts = _cached_hot_concepts(hub, code)
-            if concepts is None and hub.hot_concept_fail_until.get(code, 0) <= now:
-                pending = True
+            if concepts is None:
+                fallback = _fallback_ths_hot_concepts(hub, code)
+                if fallback is not None:
+                    concepts = fallback
+                elif hub.hot_concept_fail_until.get(code, 0) <= now:
+                    pending = True
         notes[code] = _hot_note_for_code(
             code,
             zt_map=zt_map,
@@ -5032,6 +5069,27 @@ def _hot_public_item(raw: dict, scored: dict | None) -> dict:
     return item
 
 
+async def _cached_hot_source(hub: Hub, column_id: str, loader, info: dict) -> dict:
+    """三家热榜各自独立缓存与 stale 回退：切板块不重拉上游，单源偶发超时沿用最近一次有效榜，不回整列空白。"""
+    ttl = 45 if info["active"] else ttl_for("heavy", info)
+
+    async def factory():
+        result = await loader(hub)
+        if not isinstance(result, dict) or not (result.get("items") or []):
+            raise UpstreamError(column_id, "热榜是空的")
+        return result
+
+    data, _stale = await hub.store.fetch(
+        f"hot-src:{column_id}",
+        ttl,
+        factory,
+        stale=1800,
+        prefer_stale=True,
+        fail_cooldown=10,
+    )
+    return data
+
+
 async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
     """三家公开热榜对照，并给每只股票补上牧股人适配度。"""
     info = session_info()
@@ -5045,7 +5103,10 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
             (_hot_guba, "股吧热股", "guba"),
             (_hot_ths, "同花顺热榜", "ths"),
         )
-        gathered = await asyncio.gather(*[loader(hub) for loader, _label, _id in loaders], return_exceptions=True)
+        gathered = await asyncio.gather(
+            *[_cached_hot_source(hub, column_id, loader, info) for loader, _label, column_id in loaders],
+            return_exceptions=True,
+        )
         columns_raw: list[dict] = []
         for (_loader, label, column_id), result in zip(loaders, gathered):
             if isinstance(result, UpstreamError):
@@ -5066,13 +5127,15 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
                     seen.add(code)
                     codes.append(code)
 
+        if not codes:
+            raise UpstreamError("热榜", "三家热榜上游暂时都未返回数据")
+
         scored_map: dict[str, dict] = {}
-        if codes:
-            try:
-                scored, _stale = await get_stock_list(hub, node=preferred or None, codes=codes, scope="codes")
-                scored_map = {row["code"]: row for row in scored.get("items") or []}
-            except UpstreamError as exc:
-                errors.append(f"适配度行情：{exc}")
+        try:
+            scored, _stale = await get_stock_list(hub, node=preferred or None, codes=codes, scope="codes")
+            scored_map = {row["code"]: row for row in scored.get("items") or []}
+        except UpstreamError as exc:
+            errors.append(f"适配度行情：{exc}")
 
         columns = []
         for column in columns_raw:
@@ -5113,7 +5176,7 @@ async def get_hot(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
         }
 
     ttl = 30 if info["active"] else ttl_for("heavy", info)
-    data, stale = await hub.store.fetch(f"{cache_key}:v3", ttl, factory, stale=300, prefer_stale=True)
+    data, stale = await hub.store.fetch(f"{cache_key}:v3", ttl, factory, stale=600, prefer_stale=True)
     try:
         data = await attach_hot_notes(hub, data)
     except Exception:

@@ -11,7 +11,10 @@ type Tab = (typeof TABS)[number]
 
 function hotNoteText(row: { note_kind?: string; reason?: string | null; board_label?: string | null; concepts?: HotConcept[] }): string {
   if (row.note_kind === "limit") {
-    return [row.board_label, (row.reason || "").trim()].filter(Boolean).join(" ")
+    const reason = (row.reason || "").trim()
+    if (reason) return [row.board_label, reason].filter(Boolean).join(" ")
+    const concepts = (row.concepts || []).map((item) => `${item.name} ${pct(item.pct)}`).join(" · ")
+    return [row.board_label, concepts].filter(Boolean).join(" ")
   }
   if (row.note_kind === "concept") {
     return (row.concepts || [])
@@ -28,13 +31,21 @@ function HotNote({
 }) {
   const full = hotNoteText(row)
   if (!full) return <span className="min-w-0" />
+  const reasonText = (row.reason || "").trim()
   return (
     <span className="group/hotnote relative min-w-0">
       <span className="block truncate text-[11px] leading-4 text-muted" title={full}>
         {row.note_kind === "limit" ? (
           <>
             {row.board_label ? <span className="mr-1 text-gold">{row.board_label}</span> : null}
-            {(row.reason || "").trim()}
+            {reasonText ||
+              (row.concepts || []).map((item, index) => (
+                <span key={`${item.name}-${index}`}>
+                  {index > 0 ? <span className="text-muted/70"> · </span> : null}
+                  <span>{item.name}</span>
+                  <span className={`num ml-0.5 ${toneClass(item.pct)}`}>{pct(item.pct)}</span>
+                </span>
+              ))}
           </>
         ) : (
           (row.concepts || []).map((item, index) => (
@@ -423,8 +434,7 @@ export function SidePanel({
         return
       }
       try {
-        const path = boardId ? `/api/hot?node=${encodeURIComponent(boardId)}` : "/api/hot"
-        const res = await api<Hot>(path)
+        const res = await api<Hot>("/api/hot")
         if (dead) return
         setHot(res.data)
         setHotError("")
@@ -440,7 +450,7 @@ export function SidePanel({
       dead = true
       window.clearTimeout(timer)
     }
-  }, [tab, heavy, phase, boardId])
+  }, [tab, heavy, phase])
 
   const pool = poolTab === "zt" ? limits?.zt : poolTab === "zb" ? limits?.zb : limits?.dt
   const poolTimeTitle = poolTab === "dt" ? "跌停时间" : "首封时间"

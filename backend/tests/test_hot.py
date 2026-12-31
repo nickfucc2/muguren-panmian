@@ -264,3 +264,88 @@ def test_get_hot_stays_available_when_one_concept_fails(monkeypatch):
             await hub.aclose()
 
     asyncio.run(scenario())
+
+
+def test_get_hot_reuses_per_source_cache_and_falls_back_to_ths_concepts(monkeypatch):
+    import app.market as market
+
+    calls = {"guba": 0}
+
+    async def fake_eastmoney(_hub, limit=15):
+        return {"id": "eastmoney", "name": "东财人气", "note": "", "items": [
+            {"rank": 1, "code": "002212", "name": "", "heat": None, "hint": None},
+        ]}
+
+    async def fake_guba(_hub, limit=15):
+        calls["guba"] += 1
+        if calls["guba"] >= 2:
+            raise market.UpstreamError("股吧热股", "超时")
+        return {"id": "guba", "name": "股吧热股", "note": "", "items": [
+            {"rank": 1, "code": "002017", "name": "", "heat": 99.0, "hint": None},
+        ]}
+
+    async def fake_ths(_hub, limit=15):
+        return {"id": "ths", "name": "同花顺热榜", "note": "", "items": [
+            {"rank": 1, "code": "002212", "name": "天融信", "heat": None, "hint": None},
+        ]}
+
+    async def fake_stocks(_hub, node=None, codes=None, scope="codes"):
+        return {"items": [
+            {"code": "002212", "name": "天融信", "pct": 9.97, "score": 80, "adapt": {"score": 80}},
+            {"code": "002017", "name": "东信和平", "pct": 4.8, "score": 65, "adapt": {"score": 65}},
+        ]}, False
+
+    async def fake_limits(_hub):
+        # 涨停股有板数但暂缺涨停原因
+        return {"zt": [{"code": "002212", "reason": "", "board_label": "12天7板"}], "zb": []}, False
+
+    async def fake_date(_hub):
+        return "20261231"
+
+    async def fake_reasons(_hub, _trade_date):
+        return {}, ""
+
+    async def boom(_hub, _code):
+        raise market.UpstreamError("东方财富板块", "失败")
+
+    monkeypatch.setattr(market, "_hot_eastmoney", fake_eastmoney)
+    monkeypatch.setattr(market, "_hot_guba", fake_guba)
+    monkeypatch.setattr(market, "_hot_ths", fake_ths)
+    monkeypatch.setattr(market, "get_stock_list", fake_stocks)
+    monkeypatch.setattr(market, "get_limits", fake_limits)
+    monkeypatch.setattr(market, "_pool_date", fake_date)
+    monkeypatch.setattr(market, "_limit_up_reason_map", fake_reasons)
+    monkeypatch.setattr(market, "_fetch_hot_stock_concepts", boom)
+    monkeypatch.setattr(market, "_load_em_industry_names", lambda hub: asyncio.sleep(0))
+
+    async def scenario():
+        hub = Hub()
+        try:
+            now = time.monotonic()
+            hub.ths_concepts = [
+                {"cid": "300830", "name": "量子科技", "pct": 5.2},
+                {"cid": "300831", "name": "网络安全", "pct": 7.1},
+            ]
+            hub.theme_members["002212"] = (now, [{"cid": "300830", "name": "量子科技"}, {"cid": "300831", "name": "网络安全"}])
+            hub.theme_members["002017"] = (now, [{"cid": "300830", "name": "量子科技"}])
+
+            first, _ = await get_hot(hub, None)
+            guba_col = next(c for c in first["columns"] if c["id"] == "guba")
+            assert len(guba_col["items"]) == 1
+            by_code = {r["code"]: r for r in first["merged"]}
+            # 涨停股缺涨停原因时，保留板数并附带 F10 兜底概念
+            assert by_code["002212"]["board_label"] == "12天7板"
+            assert [c["name"] for c in by_code["002212"]["concepts"]] == ["网络安全", "量子科技"]
+            # 非涨停股在东财概念失败时，直接回退 F10 概念不留空
+            assert by_code["002017"]["note_kind"] == "concept"
+            assert [c["name"] for c in by_code["002017"]["concepts"]] == ["量子科技"]
+
+            # 切到另一个板块 node，三源热榜缓存直接复用（不会再请求 guba）
+            second, _ = await get_hot(hub, "sw1_801750")
+            assert calls["guba"] == 1
+            assert len(next(c for c in second["columns"] if c["id"] == "guba")["items"]) == 1
+        finally:
+            await hub.aclose()
+
+    asyncio.run(scenario())
+
