@@ -360,3 +360,49 @@ def test_market_api_serves_slim_cached_snapshot_and_adapt_breakdown():
         assert breakdown["groups"][0]["label"] == "相对强度"
         assert breakdown["penalties"][0]["label"] == "成交过小"
         assert breakdown["missing"] == ["相对涨速"]
+
+
+def test_hub_market_snapshot_is_lazy_and_evicts_when_idle():
+    async def run():
+        hub = Hub()
+        try:
+            # 启动时不预埋全市场节点，避免无人查看时在后台重算 5000 股
+            assert hub.market_snap_nodes == set()
+            hub.market_snaps["hs_a"] = {"built_at": time.monotonic(), "public": {"items": []}, "adapt": {}}
+            hub.market_snap_nodes.add("hs_a")
+            hub.market_snap_last_access["hs_a"] = time.monotonic() - (market.MARKET_SNAP_EVICT_AFTER + 10)
+
+            removed = hub.sweep_memory()
+            assert removed >= 1
+            assert "hs_a" not in hub.market_snaps
+            assert "hs_a" not in hub.market_snap_nodes
+
+            hub.note_request()
+            assert hub.last_request_at > 0
+            assert hub._warm_wake.is_set()
+        finally:
+            await hub.aclose()
+
+    asyncio.run(run())
+
+
+def test_api_etag_returns_304_on_unchanged_payload():
+    with TestClient(app) as client:
+        first = client.get("/api/score/spec", headers={"Accept-Encoding": "gzip"})
+        assert first.status_code == 200
+        etag = first.headers.get("etag")
+        assert etag and etag.startswith('W/"')
+        assert first.headers.get("cache-control") == "no-cache"
+
+        second = client.get(
+            "/api/score/spec",
+            headers={"Accept-Encoding": "gzip", "If-None-Match": etag},
+        )
+        assert second.status_code == 304
+        assert second.content == b""
+
+        # /api/health 与 /api/session 带时间戳，不加 ETag
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert "etag" not in health.headers
+

@@ -1,6 +1,7 @@
 """行情聚合。浏览器只访问本服务，由这里去拉腾讯、新浪和东方财富。"""
 
 import asyncio
+import gc
 import json
 import os
 import re
@@ -220,6 +221,12 @@ def _write_global_snap(payload: dict) -> None:
         return
 
 
+# 后台省流阈值：无人看盘或休市后停掉无效空转，有人看盘时立刻唤醒保持秒开体感。
+WARM_IDLE_AFTER = 600.0
+MARKET_SNAP_ACTIVE_WINDOW = 300.0
+MARKET_SNAP_EVICT_AFTER = 900.0
+
+
 class Hub:
     def __init__(self) -> None:
         self.http = httpx.AsyncClient(
@@ -264,9 +271,12 @@ class Hub:
         self.warm_node: str | None = None
         self._warm_task: asyncio.Task | None = None
         self._warm_stop = asyncio.Event()
-        # 全市场成品快照。页面刷新直接读最近一次完成的结果，不在请求里重算报价和适配度。
+        self._warm_wake = asyncio.Event()
+        self.last_request_at: float = 0.0
+        # 全市场成品快照：改为按需激活（有人切到「全市场」才重算，无人看 15 分钟自动释放内存）。
         self.market_snaps: dict[str, dict] = {}
-        self.market_snap_nodes: set[str] = {"hs_a"}
+        self.market_snap_nodes: set[str] = set()
+        self.market_snap_last_access: dict[str, float] = {}
         self.market_snap_tasks: dict[str, asyncio.Task] = {}
         self._market_snap_task: asyncio.Task | None = None
         # 当天财联社板块主力净流入分钟序列。重启后从磁盘快照接着画。
@@ -276,9 +286,36 @@ class Hub:
         self.auction_snaps: dict[str, dict] = {}
         self._auction_task: asyncio.Task | None = None
 
+    def note_request(self) -> None:
+        self.last_request_at = time.monotonic()
+        self._warm_wake.set()
+
+    def sweep_memory(self) -> int:
+        """清理过期缓存与超时未访问的全市场大快照，避免常驻进程内存缓慢膨胀。"""
+        now = time.monotonic()
+        removed = self.store.sweep_expired()
+        for code in [c for c, until in self.theme_fail_until.items() if until <= now]:
+            self.theme_fail_until.pop(code, None)
+        for code in [c for c, until in self.hot_concept_fail_until.items() if until <= now]:
+            self.hot_concept_fail_until.pop(code, None)
+        for code in [c for c, (ts, _rows) in self.theme_members.items() if now - ts >= THEME_MEMBER_TTL]:
+            self.theme_members.pop(code, None)
+            removed += 1
+        evicted_snaps = 0
+        for node in list(self.market_snaps):
+            last = self.market_snap_last_access.get(node, 0.0)
+            if now - last >= MARKET_SNAP_EVICT_AFTER:
+                self.market_snaps.pop(node, None)
+                self.market_snap_nodes.discard(node)
+                evicted_snaps += 1
+        if evicted_snaps:
+            gc.collect()
+        return removed + evicted_snaps
+
     def start_warmer(self) -> None:
         if self._warm_task is None or self._warm_task.done():
             self._warm_stop = asyncio.Event()
+            self._warm_wake = asyncio.Event()
             self._warm_task = asyncio.create_task(warm_loop(self), name="muguren-warmer")
         if MARKET_SNAP_AUTO and (self._market_snap_task is None or self._market_snap_task.done()):
             self._market_snap_task = asyncio.create_task(market_snap_loop(self), name="muguren-market-snap")
@@ -3346,6 +3383,7 @@ async def _build_market_snapshot(hub: Hub, node: str) -> dict:
 
 async def _serve_market_snapshot(hub: Hub, node: str) -> tuple[dict, bool]:
     hub.market_snap_nodes.add(node)
+    hub.market_snap_last_access[node] = time.monotonic()
     snap = hub.market_snaps.get(node)
     if snap:
         stale = _market_snapshot_stale(snap)
@@ -3360,6 +3398,7 @@ async def get_market_public_list(hub: Hub, node: str | None) -> tuple[dict, bool
     """给页面用的全市场列表：读成品快照，适配度只保留分数本身。"""
     node = clean_node(node or "hs_a")
     hub.market_snap_nodes.add(node)
+    hub.market_snap_last_access[node] = time.monotonic()
     snap = hub.market_snaps.get(node)
     if snap:
         stale = _market_snapshot_stale(snap)
@@ -3384,6 +3423,7 @@ async def get_cached_adapt(
         raise UpstreamError("参数", "股票代码不合法")
     if scope == "market":
         node = clean_node(node or "hs_a")
+        hub.market_snap_last_access[node] = time.monotonic()
         snap = hub.market_snaps.get(node)
         if snap is None:
             await get_stock_list(hub, node=node, codes=None, scope="market")
@@ -3406,21 +3446,43 @@ async def get_cached_adapt(
 
 
 async def market_snap_loop(hub: Hub) -> None:
-    """按成分股刷新节奏在后台重算全市场快照。请求只读取最近一次完成的结果。"""
-    hub.market_snap_nodes.add("hs_a")
+    """按需在后台维持近期被浏览的「全市场」快照；无人看时自动停算并释放内存。"""
     while not hub._warm_stop.is_set():
         info = session_info()
-        started = time.monotonic()
-        for node in list(hub.market_snap_nodes):
-            if hub._warm_stop.is_set():
-                break
-            try:
-                await _refresh_market_snapshot(hub, node)
-            except Exception:
-                continue
-        delay = float(ttl_for("stocks", info))
-        elapsed = time.monotonic() - started
-        wait_for = max(0.2, delay - elapsed) if info.get("active") else delay
+        now = time.monotonic()
+        started = now
+        active_nodes = [
+            node
+            for node in list(hub.market_snap_nodes)
+            if now - hub.market_snap_last_access.get(node, 0.0) <= MARKET_SNAP_ACTIVE_WINDOW
+        ]
+        # 回收长时间无人看的全市场大快照（5000+ 只股）
+        evicted = False
+        for node in list(hub.market_snaps):
+            if now - hub.market_snap_last_access.get(node, 0.0) >= MARKET_SNAP_EVICT_AFTER:
+                hub.market_snaps.pop(node, None)
+                hub.market_snap_nodes.discard(node)
+                evicted = True
+        if evicted:
+            gc.collect()
+
+        if active_nodes:
+            for node in active_nodes:
+                if hub._warm_stop.is_set():
+                    break
+                snap = hub.market_snaps.get(node)
+                if not info.get("active") and snap and not _market_snapshot_stale(snap, info):
+                    continue
+                try:
+                    await _refresh_market_snapshot(hub, node)
+                except Exception:
+                    continue
+            delay = float(ttl_for("stocks", info))
+            elapsed = time.monotonic() - started
+            wait_for = max(1.0, delay - elapsed) if info.get("active") else max(30.0, delay)
+        else:
+            wait_for = 30.0
+
         try:
             await asyncio.wait_for(hub._warm_stop.wait(), timeout=wait_for)
             break
@@ -4456,56 +4518,109 @@ async def get_unusual(hub: Hub, node: str | None = None) -> tuple[dict, bool]:
     return await hub.store.fetch(cache_key, ttl, factory, stale=300, prefer_stale=True)
 
 
+async def _wait_warm_or_stop(hub: Hub, timeout: float) -> bool:
+    """等待定时到期、用户唤醒或进程关闭。返回 True 表示应退出循环。"""
+    hub._warm_wake.clear()
+    stop_task = asyncio.create_task(hub._warm_stop.wait())
+    wake_task = asyncio.create_task(hub._warm_wake.wait())
+    try:
+        done, pending = await asyncio.wait(
+            {stop_task, wake_task},
+            timeout=timeout,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+        return hub._warm_stop.is_set()
+    finally:
+        for task in (stop_task, wake_task):
+            if not task.done():
+                task.cancel()
+
+
 async def warm_loop(hub: Hub) -> None:
-    """后台预热常用接口，减少首屏和切板块的冷启动。"""
+    """后台预热常用接口：启动即预热一次；休市定格后停刷，盘中有人看盘保持秒开、无人看盘自动暂停。"""
     await asyncio.sleep(0.4)
+    boot_warmed = False
+    settled_bucket = ""
     while not hub._warm_stop.is_set():
         info = session_info()
-        try:
-            hub.store.sweep_expired()
-            await asyncio.gather(
-                get_indices(hub),
-                get_rhythm(hub),
-                get_breadth(hub),
-                get_boards(hub, "industry"),
-                get_boards(hub, "concept"),
-                get_limits(hub),
-                return_exceptions=True,
-            )
+        phase = str(info.get("phase") or "")
+        sh_now = now_sh()
+        hhmm = sh_now.strftime("%H%M")
+        day_key = sh_now.strftime("%Y%m%d")
+        is_off_hours = phase in {"closed", "weekend"} or (phase == "pre" and hhmm < "0910")
+        bucket = f"{day_key}:{phase}"
+        user_active = hub.last_request_at > 0 and (time.monotonic() - hub.last_request_at) <= WARM_IDLE_AFTER
+
+        # 收盘/周末/深夜：每个休市阶段只预热一次，行情定格后不再每 90 秒空转拉接口
+        should_warm = (not boot_warmed) or (
+            (bucket != settled_bucket) if is_off_hours else (user_active or (phase == "pre" and hhmm >= "0910"))
+        )
+
+        if should_warm:
             try:
-                concept, _concept_stale = await get_boards(hub, "concept")
-                top = (concept.get("items") or [None])[0]
-                top_id = top.get("id") if isinstance(top, dict) else None
-                if top_id:
-                    await get_stock_list(hub, node=top_id, codes=None, scope="board")
-            except UpstreamError:
-                pass
-            node = hub.warm_node
-            if not node:
+                hub.sweep_memory()
+                await asyncio.gather(
+                    get_indices(hub),
+                    get_rhythm(hub),
+                    get_breadth(hub),
+                    get_boards(hub, "industry"),
+                    get_boards(hub, "concept"),
+                    get_limits(hub),
+                    return_exceptions=True,
+                )
                 try:
-                    boards, _stale = await get_boards(hub, "industry")
-                    items = boards.get("items") or []
-                    if items:
-                        node = items[0].get("id")
-                except UpstreamError:
-                    node = None
-            if node:
-                try:
-                    await get_stock_list(hub, node=node, codes=None, scope="board")
+                    concept, _concept_stale = await get_boards(hub, "concept")
+                    top = (concept.get("items") or [None])[0]
+                    top_id = top.get("id") if isinstance(top, dict) else None
+                    if top_id:
+                        await get_stock_list(hub, node=top_id, codes=None, scope="board")
                 except UpstreamError:
                     pass
-            try:
-                await get_hot(hub, node)
-            except UpstreamError:
+                node = hub.warm_node
+                if not node:
+                    try:
+                        boards, _stale = await get_boards(hub, "industry")
+                        items = boards.get("items") or []
+                        if items:
+                            node = items[0].get("id")
+                    except UpstreamError:
+                        node = None
+                if node:
+                    try:
+                        await get_stock_list(hub, node=node, codes=None, scope="board")
+                    except UpstreamError:
+                        pass
+                try:
+                    await get_hot(hub, node)
+                except UpstreamError:
+                    pass
+                boot_warmed = True
+                if is_off_hours:
+                    settled_bucket = bucket
+            except Exception:
                 pass
-        except Exception:
-            pass
-        delay = 10 if info["active"] else 90
-        try:
-            await asyncio.wait_for(hub._warm_stop.wait(), timeout=delay)
-            break
-        except asyncio.TimeoutError:
-            continue
+        else:
+            hub.sweep_memory()
+
+        if is_off_hours:
+            delay = 300.0
+        elif info["active"]:
+            delay = 15.0 if user_active else 60.0
+        else:
+            delay = 90.0
+
+        # 仅在盘中因无人看盘而暂停预热时，才监听用户新请求立即唤醒；刚预热完或休市定格时按正常节奏休眠
+        if not should_warm and not is_off_hours:
+            if await _wait_warm_or_stop(hub, delay):
+                break
+        else:
+            try:
+                await asyncio.wait_for(hub._warm_stop.wait(), timeout=delay)
+                break
+            except asyncio.TimeoutError:
+                continue
 
 
 HOT_LIMIT = 15

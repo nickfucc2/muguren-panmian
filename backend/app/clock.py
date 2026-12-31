@@ -37,11 +37,11 @@ def session_info(now: datetime | None = None) -> dict:
 
     active = phase in {"auction", "morning", "afternoon"}
     if phase in {"morning", "afternoon"}:
-        polls = {"indices": 4, "boards": 20, "stocks": 5, "heavy": 30}
+        polls = {"indices": 4, "boards": 30, "stocks": 7, "heavy": 45}
     elif phase == "auction":
-        polls = {"indices": 5, "boards": 20, "stocks": 8, "heavy": 30}
+        polls = {"indices": 5, "boards": 30, "stocks": 8, "heavy": 45}
     elif phase == "lunch":
-        polls = {"indices": 60, "boards": 90, "stocks": 60, "heavy": 120}
+        polls = {"indices": 60, "boards": 120, "stocks": 90, "heavy": 120}
     elif phase == "post":
         polls = {"indices": 20, "boards": 60, "stocks": 30, "heavy": 60}
     else:
