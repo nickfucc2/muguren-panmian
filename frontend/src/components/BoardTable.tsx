@@ -3,7 +3,7 @@ import type { Board } from "../types"
 import { num, pct, toneClass } from "../format"
 
 const AMT_TITLE =
-  "今日截至当前这一分钟的指数成交额，除以前 5 个交易日同一分钟的平均成交额。盘中按同花顺 1 分钟线从开盘累加；收盘后这一分钟是 15:00，等于全天，分钟线缺失时改用日线成交额。盘中取不到同一分钟数据时显示 —，不用前 5 日全天均额代替。"
+  "今日截至当前时刻的板块成交额 ÷ 前 5 个交易日同一时刻平均成交额。优先按同花顺 1 分钟线严格同分钟对齐；上游分时偶发滞后或 15:00 切收盘时，自动用实时成交额 / 粘性缓存 / 前收兜底，悬停单元格可看具体口径。"
 
 function cell(value: number | null | undefined, digits = 0) {
   if (value == null) return "—"
@@ -16,14 +16,35 @@ function ratioText(value: number | null | undefined) {
 }
 
 function amtTitle(item: Board) {
-  if (item.amt_ratio == null) return "暂无同一分钟历史成交额"
-  if (item.amt_ratio_at === "收盘") {
-    return `收盘口径：全天成交额是前 5 个交易日日均成交额的 ${item.amt_ratio.toFixed(2)} 倍`
+  if (item.amt_ratio == null) return "暂无历史成交额数据"
+  const val = item.amt_ratio.toFixed(2)
+  const at = item.amt_ratio_at || ""
+  if (at === "收盘") {
+    return `收盘口径：全天成交额是前 5 个交易日日均成交额的 ${val} 倍`
   }
-  if (item.amt_ratio_at) {
-    return `同分钟对齐至 ${item.amt_ratio_at}：今日截至 ${item.amt_ratio_at} 的成交额，是前 5 个交易日同分钟均额的 ${item.amt_ratio.toFixed(2)} 倍`
+  if (at === "收盘·实") {
+    return `收盘实时兜底：当日实时全天成交额 ÷ 前 5 日日均成交额 = ${val} 倍（待收盘日线归档后自动切换）`
   }
-  return `今日截至当前这一分钟的成交额，是前 5 个交易日同一分钟平均成交额的 ${item.amt_ratio.toFixed(2)} 倍`
+  if (at.startsWith("实时 ")) {
+    const t = at.slice(3)
+    return `实时成交额兜底（${t}）：当日实时累计成交额 ÷ 前 5 日 ${t} 均额 = ${val} 倍`
+  }
+  if (at.startsWith("估算 ")) {
+    const t = at.slice(3)
+    return `盘中进度估算（${t}）：当日实时累计成交额 ÷（前 5 日日均 × 日内进度占比）= ${val} 倍，待分钟线补齐后自动切换精确口径`
+  }
+  if (at.startsWith("沿用")) {
+    const src = at.slice(2).trim()
+    return `暂沿用${src ? ` ${src}` : ""} 5 日额比（${val} 倍），后台正在刷新最新口径`
+  }
+  if (at.startsWith("前收")) {
+    const d = at.slice(2).trim()
+    return `盘中分钟线尚未就绪，暂展示上一已完成交易日${d ? `（${d}）` : ""}收盘 5 日额比（${val} 倍），有数后自动切换当日口径`
+  }
+  if (at) {
+    return `同分钟对齐至 ${at}：今日截至 ${at} 的成交额，是前 5 个交易日同分钟均额的 ${val} 倍`
+  }
+  return `今日截至当前这一分钟的成交额，是前 5 个交易日同一分钟平均成交额的 ${val} 倍`
 }
 
 export function BoardTable({

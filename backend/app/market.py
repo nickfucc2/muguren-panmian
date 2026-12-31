@@ -106,6 +106,7 @@ from app.pulse import (
     amount_ratio,
     blank_pulse,
     close_amount_ratio,
+    fallback_amount_ratio,
     has_prior_minute_window,
     line_name,
     merge_daily,
@@ -266,6 +267,8 @@ class Hub:
         self.em_industry_task: asyncio.Task | None = None
         # 短线三列：key 是 sw:801010 或 gn:885333。
         self.pulse_series: dict[str, dict] = {}
+        self.pulse_disk_checked: set[str] = set()
+        self.pulse_last_ratio: dict[str, tuple[str, float, str]] = {}
         self.pulse_miss: dict[str, float] = {}
         self.pulse_tasks: dict[str, asyncio.Task] = {}
         self.pulse_sem: asyncio.Semaphore | None = None
@@ -1405,7 +1408,7 @@ async def _ensure_concept_meta(hub: Hub, node: str) -> None:
 
 
 def _concept_quote_from_realhead(text: str) -> dict:
-    """同花顺概念指数：涨跌家数在 38/39，总数在 37。v2/v6 realhead 字段相同。"""
+    """同花顺概念指数：涨跌家数在 38/39，总数在 37，当日累计成交额在 19。v2/v6 realhead 字段相同。"""
     items = _ths_jsonp(text).get("items") or {}
 
     def num(key: str) -> float | None:
@@ -1420,19 +1423,29 @@ def _concept_quote_from_realhead(text: str) -> dict:
     flat = None
     if total is not None and up is not None and down is not None:
         flat = max(0, int(round(total)) - int(round(up)) - int(round(down)))
-    return {
+    out: dict = {
         "count": None if total is None else int(round(total)),
         "up": None if up is None else int(round(up)),
         "down": None if down is None else int(round(down)),
         "flat": flat,
         "pct": num("199112"),
     }
+    amount = num("19")
+    if amount is not None and amount > 0:
+        out["amount"] = amount
+    stamp = str(items.get("updateTime") or "")
+    digits = "".join(ch for ch in stamp if ch.isdigit())
+    if len(digits) >= 8:
+        out["session_date"] = digits[:8]
+    if len(digits) >= 12:
+        out["session_hhmm"] = digits[8:12]
+    return out
 
 
 def _apply_ths_concept_quote(row: dict, quote: dict) -> None:
     if quote.get("pct") is not None:
         row["pct"] = quote["pct"]
-    for key in ("count", "up", "down", "flat"):
+    for key in ("count", "up", "down", "flat", "amount"):
         if quote.get(key) is not None:
             row[key] = quote[key]
 
@@ -2235,14 +2248,74 @@ def _blank_pulse_rows(items: list[dict]) -> None:
         row.update(blank_pulse())
 
 
-def _apply_pulse(kind: str, items: list[dict], specs: list[dict], hub: Hub) -> None:
-    series_by_id = {}
+def _apply_pulse(kind: str, items: list[dict], specs: list[dict], hub: Hub, *, now=None) -> None:
+    series_by_id: dict[str, Series] = {}
     for spec in specs:
-        record = hub.pulse_series.get(spec["key"])
+        key = spec["key"]
+        record = hub.pulse_series.get(key)
+        if record is None and key not in hub.pulse_disk_checked:
+            hub.pulse_disk_checked.add(key)
+            disk = _read_pulse_disk(key)
+            if disk is not None:
+                hub.pulse_series[key] = disk
+                record = disk
         if record is not None:
             series_by_id[spec["row_id"]] = record["series"]
-    score_boards(items, series_by_id, kind=kind)
-    # score_boards 在截止 15:00 时已经按收盘口径补过。盘中不用全天均额。
+    if now is None:
+        score_boards(items, series_by_id, kind=kind)
+    else:
+        trade_date, cutoff, phase = session_asof(now=now)
+        score_boards(items, series_by_id, kind=kind, trade_date=trade_date, cutoff=cutoff, phase=phase)
+
+    by_id = {str(row.get("id") or ""): row for row in items}
+    for spec in specs:
+        row = by_id.get(spec["row_id"])
+        if row is None:
+            continue
+        key = spec["key"]
+        series = series_by_id.get(spec["row_id"])
+        if series is not None:
+            row_date, row_cutoff, row_phase = series_asof(series, now)
+        else:
+            row_date, row_cutoff, row_phase = session_asof(now=now)
+
+        if row.get("amt_ratio") is not None:
+            hub.pulse_last_ratio[key] = (row_date, float(row["amt_ratio"]), str(row.get("amt_ratio_at") or ""))
+            continue
+
+        # 兜底 1：实时成交额（申万一级新浪全量 / 概念 realhead）对齐前 5 日同分钟或日内进度占比，或收盘切档实时全天。
+        fb_ratio, fb_clock = fallback_amount_ratio(
+            series,
+            live_amount=row.get("amount"),
+            trade_date=row_date,
+            cutoff=row_cutoff,
+            phase=row_phase,
+        )
+        is_prev_close = bool(fb_clock and fb_clock.startswith("前收"))
+        if fb_ratio is not None and not is_prev_close:
+            row["amt_ratio"] = fb_ratio
+            row["amt_ratio_at"] = fb_clock
+            saved = hub.pulse_last_ratio.get(key)
+            if saved is None or saved[0] != row_date:
+                hub.pulse_last_ratio[key] = (row_date, float(fb_ratio), str(fb_clock or ""))
+            continue
+
+        # 兜底 2：同交易日粘性保持（如 14:55 已有精确值，15:00 切收盘拉日线期间不闪回空白）。
+        saved = hub.pulse_last_ratio.get(key)
+        if saved is not None and saved[0] == row_date:
+            row["amt_ratio"] = saved[1]
+            prev_clock = saved[2]
+            row["amt_ratio_at"] = prev_clock if prev_clock.startswith("沿用 ") else (f"沿用 {prev_clock}" if prev_clock else "沿用")
+            continue
+
+        # 兜底 3：极早盘或上游分钟线暂缺且无当日实时额时，展示最近已完成交易日收盘 5 日额比（标注「前收 MM-DD」）。
+        if fb_ratio is not None:
+            row["amt_ratio"] = fb_ratio
+            row["amt_ratio_at"] = fb_clock
+        elif saved is not None:
+            row["amt_ratio"] = saved[1]
+            prev_clock = saved[2]
+            row["amt_ratio_at"] = prev_clock if prev_clock.startswith("沿用 ") else (f"沿用 {prev_clock}" if prev_clock else "沿用")
 
 
 def _attach_board_pulse(hub: Hub, data: dict, kind: str, parent: str | None) -> None:
@@ -2375,12 +2448,14 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
     last_daily = daily[-1].date if daily else ""
     trade_date, cutoff, phase = session_asof(quote_date, session_date=session_date, last_daily_date=last_daily)
 
-    # 1. 日线：仅收盘/盘前/休市口径需要（盘中 5 日额比直接用分钟线），优先走 02/last.js 单次拿最近 140 个交易日。
+    # 1. 日线：缺失前 5 日历史时盘中也一次性补齐（12KB 落盘缓存 6 小时），既支撑盘中 502 兜底，也消除 15:00 切收盘断档。
     daily_error: Exception | None = None
-    need_daily = cutoff == CLOSE_HHMM and (
+    need_daily = (
         len(daily) < 6
-        or now - daily_at >= daily_ttl
-        or last_daily < trade_date
+        or (
+            cutoff == CLOSE_HHMM
+            and (now - daily_at >= daily_ttl or last_daily < trade_date)
+        )
     )
     if need_daily:
         try:
@@ -2420,6 +2495,21 @@ async def _fetch_pulse_series(hub: Hub, spec: dict, record: dict | None, minute_
             trade_date, cutoff, phase = session_asof(quote_date, session_date=session_date, last_daily_date=last_daily)
         except Exception as exc:
             daily_error = exc
+
+    # 概念榜刷新已顺带拉过 v2/realhead；收盘后若已拿到 15:00 全天成交额，直接复用，避开 02/last.js 当日半截日线。
+    if cutoff == CLOSE_HHMM and spec["market"] == CONCEPT_MARKET:
+        hit = hub.ths_plate_quotes.get(spec["code"])
+        if hit:
+            hit_q = hit[1]
+            hit_amt = hit_q.get("amount")
+            hit_date = str(hit_q.get("session_date") or "")
+            hit_hhmm = str(hit_q.get("session_hhmm") or "")
+            if hit_amt and hit_amt > 0 and hit_date == trade_date and hit_hhmm >= CLOSE_HHMM:
+                quote_amount = float(hit_amt)
+                quote_date = hit_date
+                if hit_date >= session_date:
+                    session_date = hit_date
+                quote_at = now
 
     def _build() -> Series:
         return Series(

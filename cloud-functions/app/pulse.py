@@ -697,6 +697,118 @@ def close_amount_ratio(series: Series, *, trade_date: str | None = None) -> floa
     return today / average
 
 
+# 基于 A 股申万一级真实 1 分钟成交额校准的日内累计成交占比曲线（距 09:30 的有效交易分钟数 → 累计占比）。
+# 仅在同花顺分钟线（60/last1600.js）暂不可用时，结合实时成交额与前 5 日日线做盘中估算兜底。
+_INTRADAY_VOL_CURVE: tuple[tuple[int, float], ...] = (
+    (0, 0.016),    # 09:30 集合竞价首分钟
+    (5, 0.099),    # 09:35
+    (15, 0.192),   # 09:45
+    (30, 0.292),   # 10:00
+    (45, 0.375),   # 10:15
+    (60, 0.441),   # 10:30
+    (90, 0.538),   # 11:00
+    (120, 0.621),  # 11:30 午休
+    (150, 0.711),  # 13:30
+    (180, 0.792),  # 14:00
+    (210, 0.873),  # 14:30
+    (230, 0.949),  # 14:50
+    (240, 1.000),  # 15:00 收盘
+)
+
+
+def intraday_volume_fraction(hhmm: str) -> float | None:
+    """将 HHMM 映射为 A 股日内累计成交额经验占比（0~1），分段线性插值。"""
+    if not hhmm or len(hhmm) != 4 or not hhmm.isdigit():
+        return None
+    mins = _trading_minutes(hhmm)
+    if mins <= _INTRADAY_VOL_CURVE[0][0]:
+        return _INTRADAY_VOL_CURVE[0][1]
+    if mins >= _INTRADAY_VOL_CURVE[-1][0]:
+        return _INTRADAY_VOL_CURVE[-1][1]
+    for (m0, f0), (m1, f1) in zip(_INTRADAY_VOL_CURVE, _INTRADAY_VOL_CURVE[1:]):
+        if m0 <= mins <= m1:
+            span = m1 - m0
+            if span <= 0:
+                return f1
+            return f0 + (f1 - f0) * ((mins - m0) / span)
+    return _INTRADAY_VOL_CURVE[-1][1]
+
+
+def last_completed_amount_ratio(series: Series) -> tuple[float | None, str | None]:
+    """最近一个已完成交易日的收盘 5 日额比（仅作极早盘或上游全挂时的最后兜底，明确标注日期）。"""
+    valid = [bar for bar in series.daily if bar.amount > 0]
+    if len(valid) < WINDOW + 1:
+        return None, None
+    latest = valid[-1]
+    priors = valid[-(WINDOW + 1) : -1]
+    average = sum(bar.amount for bar in priors) / WINDOW
+    if average <= 0:
+        return None, None
+    label = f"前收 {latest.date[4:6]}-{latest.date[6:8]}" if len(latest.date) == 8 else "前收"
+    return latest.amount / average, label
+
+
+def fallback_amount_ratio(
+    series: Series | None,
+    *,
+    live_amount: float | None,
+    trade_date: str,
+    cutoff: str,
+    phase: str,
+) -> tuple[float | None, str | None]:
+    """同花顺精确同分钟 / 收盘口径暂缺时的多层实时兜底。
+
+    优先级：
+    1. 收盘刚切档（post/closed 且 15:00）：实时全天成交额 ÷ 前 5 日日线均额 → 标注「收盘·实」；
+    2. 盘中/午休且已有前 5 日分钟线：实时累计成交额 ÷ 前 5 日同一分钟均额 → 标注「实时 HH:MM」；
+    3. 盘中/午休仅有前 5 日日线：实时累计成交额 ÷ (前 5 日日均 × 日内进度占比) → 标注「估算 HH:MM」；
+    4. 实时成交额也暂缺（如开盘前 2 分钟或概念未补成交额）：回退最近一个已完成交易日收盘 5 日额比 → 标注「前收 MM-DD」。
+    """
+    if series is None:
+        return None, None
+
+    has_live = isinstance(live_amount, (int, float)) and live_amount > 0
+
+    if cutoff == CLOSE_HHMM:
+        if has_live and phase in {"post", "closed"}:
+            priors = [bar.amount for bar in series.daily if bar.date < trade_date and bar.amount > 0]
+            if len(priors) >= WINDOW:
+                average = sum(priors[-WINDOW:]) / WINDOW
+                if average > 0:
+                    return float(live_amount) / average, "收盘·实"
+        return last_completed_amount_ratio(series)
+
+    if has_live and phase in {"morning", "afternoon", "lunch"} and cutoff and len(cutoff) == 4:
+        clock_text = f"{cutoff[:2]}:{cutoff[2:]}"
+        # 2a. 优先用前 5 日真实同一分钟累计均值（最准，仅缺今日同花顺分时时启用）
+        grouped = _minutes_by_date(series.minutes)
+        prior_dates = _prior_trade_dates(series, trade_date)
+        if len(prior_dates) >= WINDOW:
+            priors_min: list[float] = []
+            for date in prior_dates:
+                amt = _sum_until(grouped.get(date) or [], cutoff)
+                if amt is None:
+                    priors_min = []
+                    break
+                priors_min.append(amt)
+            if len(priors_min) == WINDOW:
+                average = sum(priors_min) / WINDOW
+                if average > 0:
+                    return float(live_amount) / average, f"实时 {clock_text}"
+
+        # 2b. 若前 5 日分钟线暂未就绪，则用前 5 日日线均额 × 经验日内成交进度占比估算
+        # 开盘首 2 分钟（<09:32）集合竞价波动极大，跳过占比估算直接回退前收。
+        if cutoff >= "0932":
+            priors_daily = [bar.amount for bar in series.daily if bar.date < trade_date and bar.amount > 0]
+            frac = intraday_volume_fraction(cutoff)
+            if len(priors_daily) >= WINDOW and frac is not None and frac >= 0.03:
+                expected = (sum(priors_daily[-WINDOW:]) / WINDOW) * frac
+                if expected > 0:
+                    return float(live_amount) / expected, f"估算 {clock_text}"
+
+    return last_completed_amount_ratio(series)
+
+
 def score_boards(
     rows: list[dict],
     series_by_id: dict[str, Series],

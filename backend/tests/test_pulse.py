@@ -599,3 +599,147 @@ def test_single_board_amt_ratio_scores_without_full_cohort():
     score_boards(rows, {"sw1_801010": series}, kind="industry", trade_date="20261221", cutoff="1500", phase="closed")
     assert rows[0]["amt_ratio"] == 240 / 220
     assert rows[1]["amt_ratio"] is None
+
+
+def test_intraday_volume_fraction_is_monotonic():
+    from app.pulse import intraday_volume_fraction
+
+    stamps = ["0930", "0935", "0945", "1000", "1015", "1030", "1100", "1130", "1330", "1400", "1430", "1450", "1500"]
+    vals = [intraday_volume_fraction(s) for s in stamps]
+    assert all(v is not None for v in vals)
+    assert vals[0] > 0
+    assert vals[-1] == 1.0
+    assert all(a < b for a, b in zip(vals, vals[1:]))
+    # 午休 11:30 与 13:00 有效交易分钟相同（120 分钟），占比相等。
+    assert intraday_volume_fraction("1130") == intraday_volume_fraction("1300")
+
+
+def test_fallback_amount_ratio_layers():
+    from app.pulse import fallback_amount_ratio, intraday_volume_fraction
+
+    # 构造仅有前 5 日历史（无今日分钟线、无今日日线）的 Series
+    daily_only = Series(
+        code="801750",
+        name="计算机",
+        daily=[
+            DailyBar("20261223", 10, 100.0),
+            DailyBar("20261224", 10, 100.0),
+            DailyBar("20261225", 10, 100.0),
+            DailyBar("20261228", 10, 100.0),
+            DailyBar("20261229", 10, 100.0),
+            DailyBar("20261230", 10, 100.0),
+        ],
+        minutes=[],
+    )
+    # 1. 收盘刚切档（15:01）：今日日线未到，直接用实时全天成交额 ÷ 前 5 日日均 → 「收盘·实」
+    ratio, clock = fallback_amount_ratio(
+        daily_only, live_amount=140.0, trade_date="20261231", cutoff="1500", phase="closed"
+    )
+    assert ratio == 1.4
+    assert clock == "收盘·实"
+
+    # 2. 盘中 10:30 缺分钟线：实时成交额 ÷ (前 5 日日均 × 10:30 进度占比) → 「估算 10:30」
+    ratio_est, clock_est = fallback_amount_ratio(
+        daily_only, live_amount=44.1, trade_date="20261231", cutoff="1030", phase="morning"
+    )
+    frac = intraday_volume_fraction("1030")
+    assert frac is not None
+    assert abs(ratio_est - 44.1 / (100.0 * frac)) < 1e-9
+    assert clock_est == "估算 10:30"
+
+    # 3. 盘中 10:30 已有前 5 日分钟线、仅缺今日分时：实时成交额 ÷ 前 5 日 10:30 均额 → 「实时 10:30」
+    minutes = []
+    for date in ("20261224", "20261225", "20261228", "20261229", "20261230"):
+        minutes.extend(_clock_day(date, 10.0, 100.0))  # 截至 10:30 = 120
+    with_prior_min = Series("801750", "计算机", daily_only.daily, minutes)
+    ratio_rt, clock_rt = fallback_amount_ratio(
+        with_prior_min, live_amount=240.0, trade_date="20261231", cutoff="1030", phase="morning"
+    )
+    assert ratio_rt == 2.0
+    assert clock_rt == "实时 10:30"
+
+    # 4. 极早盘 09:30 或无实时成交额时，回退最近已完成交易日收盘 5 日额比 → 「前收 MM-DD」
+    six_days = Series(
+        code="801750",
+        name="计算机",
+        daily=[
+            DailyBar("20261223", 10, 100.0),
+            DailyBar("20261224", 10, 100.0),
+            DailyBar("20261225", 10, 100.0),
+            DailyBar("20261228", 10, 100.0),
+            DailyBar("20261229", 10, 100.0),
+            DailyBar("20261230", 10, 150.0),
+        ],
+        minutes=[],
+    )
+    ratio_prev, clock_prev = fallback_amount_ratio(
+        six_days, live_amount=None, trade_date="20261231", cutoff="1030", phase="morning"
+    )
+    assert ratio_prev == 1.5
+    assert clock_prev == "前收 12-30"
+
+
+def test_apply_pulse_disk_hydration_and_sticky_close_transition(tmp_path, monkeypatch):
+    from app import market
+
+    monkeypatch.setattr(market, "CACHE_DIR", tmp_path)
+    # 写入一份只有前 5 日 + 今日 14:55 分钟线、但尚无今日日线的缓存到磁盘
+    daily = [
+        DailyBar("20261223", 10, 100.0),
+        DailyBar("20261224", 10, 100.0),
+        DailyBar("20261225", 10, 100.0),
+        DailyBar("20261228", 10, 100.0),
+        DailyBar("20261229", 10, 100.0),
+        DailyBar("20261230", 10, 120.0),
+    ]
+    minutes = []
+    for date in ("20261224", "20261225", "20261228", "20261229", "20261230"):
+        minutes.extend([
+            _minute(date, "0930", 10.0),
+            _minute(date, "1455", 90.0),
+            _minute(date, "1500", 10.0),
+        ])
+    minutes.extend([
+        _minute("20261231", "0930", 20.0),
+        _minute("20261231", "1455", 180.0),
+    ])
+    series = Series("885556", "5G", daily, minutes, session_date="20261231")
+    market._write_pulse_disk("gn:885556", {"series": series, "daily_at": 1.0, "minute_at": 1.0, "quote_at": 0.0})
+
+    hub = market.Hub()
+    specs = [{"row_id": "ths_300001", "key": "gn:885556", "market": "48", "code": "885556", "name": "5G"}]
+
+    # 1. 冷启动 14:56：直接从磁盘水合，立刻算出精确同分钟 5 日额比 2.00（14:55）
+    rows_intraday = [{"id": "ths_300001", "name": "5G", "platecode": "885556", "amount": None}]
+    market._apply_pulse("concept", rows_intraday, specs, hub, now=_shanghai("2026-12-31T14:56:00"))
+    assert rows_intraday[0]["amt_ratio"] == 2.0
+    assert rows_intraday[0]["amt_ratio_at"] == "14:55"
+
+    # 2. 切到 15:01 收盘瞬间，假设概念实时成交额暂未补齐且今日日线未到：粘性沿用 14:55，绝不闪回 None！
+    rows_close_gap = [{"id": "ths_300001", "name": "5G", "platecode": "885556", "amount": None}]
+    market._apply_pulse("concept", rows_close_gap, specs, hub, now=_shanghai("2026-12-31T15:01:00"))
+    assert rows_close_gap[0]["amt_ratio"] == 2.0
+    assert rows_close_gap[0]["amt_ratio_at"] == "沿用 14:55"
+
+    # 3. 实时成交额到位（156.0）后，15:01 立刻升级为「收盘·实」156 / avg(100,100,100,100,120) = 1.50
+    rows_close_live = [{"id": "ths_300001", "name": "5G", "platecode": "885556", "amount": 156.0}]
+    market._apply_pulse("concept", rows_close_live, specs, hub, now=_shanghai("2026-12-31T15:01:00"))
+    assert abs(rows_close_live[0]["amt_ratio"] - 1.5) < 1e-9
+    assert rows_close_live[0]["amt_ratio_at"] == "收盘·实"
+
+
+def test_concept_realhead_extracts_amount_and_update_time():
+    from app import market
+
+    text = (
+        'quotebridge_v2_realhead_48_885556_last({"items":'
+        '{"37":"100","38":"70","39":"25","199112":"2.15","19":"221713290000.000","updateTime":"2026-12-31 15:00"}})'
+    )
+    quote = market._concept_quote_from_realhead(text)
+    assert quote["amount"] == 221713290000.0
+    assert quote["session_date"] == "20261231"
+    assert quote["session_hhmm"] == "1500"
+    row = {"id": "ths_300001", "name": "5G"}
+    market._apply_ths_concept_quote(row, quote)
+    assert row["amount"] == 221713290000.0
+
